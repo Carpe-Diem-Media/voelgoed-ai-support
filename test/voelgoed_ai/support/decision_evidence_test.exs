@@ -7,9 +7,10 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
   alias Ecto.Adapters.SQL
   alias VoelgoedAi.{Knowledge, Repo, SupportDBCase}
   alias VoelgoedAi.Intelligence.{AssistantRevision, Embedding, EmbeddingTransport}
-  alias VoelgoedAi.Knowledge.{ArticleRevision, Retrieval}
+  alias VoelgoedAi.Knowledge.{ArticleRevision, KnowledgeCollection, Retrieval}
   alias VoelgoedAi.Knowledge.Workers.FinalizePublication
   alias VoelgoedAi.Support.{Delivery, EvidenceReply, RunProcessing, SupportDecision, SupportRun}
+  alias VoelgoedAi.Support.{BindingCircuit, ChatwootAdapter}
   alias VoelgoedAi.Support.Workers.Deliver
 
   for phase <- [:after_rank, :after_commit, :before_dispatch],
@@ -529,6 +530,146 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
     end)
   end
 
+  for change <- [:revocation, :collection_disable, :index_epoch] do
+    @wire_change change
+
+    @tag :final_wire
+    test "#{change} committed at before_wire suppresses the evidenced reply and replay" do
+      ctx = prepare(:revocation)
+
+      with_ranked(ctx, fn target ->
+        assert {:ok, delivery} = complete(ctx, target)
+
+        assert :ok =
+                 dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                   invalidate(ctx, @wire_change)
+                 end)
+
+        assert_wire_denied(ctx, delivery)
+      end)
+    end
+  end
+
+  @tag :final_wire
+  test "a newer signed receipt at before_wire suppresses stale text and stays pending" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+      support = ctx.support
+      message = support.event.message_id + 1
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 SupportDBCase.append_public_input(support, message)
+
+                 assert {:ok, _} =
+                          SupportDBCase.signed_receipt(%{
+                            support
+                            | event: %{support.event | message_id: message}
+                          })
+               end)
+
+      assert_wire_denied(ctx, delivery)
+
+      assert %{rows: [["dispatched", "pending", true]]} =
+               SQL.query!(
+                 Repo,
+                 """
+                 SELECT e.state, e.disposition, EXISTS (
+                   SELECT 1 FROM oban_jobs j
+                   WHERE j.worker = 'VoelgoedAi.Support.Workers.ProcessEvent'
+                     AND j.args->>'event_id' = e.id::text
+                 )
+                 FROM inbound_events e WHERE e.message_id = $1
+                 """,
+                 [message]
+               )
+    end)
+  end
+
+  @tag :final_wire
+  test "unrelated conversation input and a decoy collection disable leave one valid write" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 disable_collection(ctx, ctx.other)
+                 other = SupportDBCase.add_remote_conversation(ctx.support, 3)
+                 assert {:ok, _} = SupportDBCase.signed_receipt(other)
+               end)
+
+      assert :ok = Deliver.perform(job(delivery.id))
+
+      assert %{rows: [["sent", 1]]} =
+               SupportDBCase.delivery_rows(ctx.support, "state, attempt_count")
+
+      assert [{:reply, _, text, _}] = SupportDBCase.writes(ctx.support)
+      assert text == target.answer
+    end)
+  end
+
+  @tag :final_wire
+  test "a circuit opening at before_wire denies the authorized reply" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 assert {:ok, :opened} =
+                          Delivery.with_delivery(delivery.id, fn config, _, _, now ->
+                            :ok =
+                              BindingCircuit.record(config.binding, 0, now, {:error, :forbidden})
+
+                            {:ok, :opened}
+                          end)
+               end)
+
+      assert_wire_denied(ctx, delivery)
+    end)
+  end
+
+  @tag :final_wire
+  test "evidence storage unavailable at before_wire denies before adapter entry" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+
+      try do
+        assert :ok =
+                 dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                   SQL.query!(
+                     Repo,
+                     "ALTER TABLE article_embeddings RENAME TO parked_article_embeddings"
+                   )
+                 end)
+
+        assert_wire_denied(ctx, delivery)
+      after
+        SQL.query!(
+          Repo,
+          "ALTER TABLE IF EXISTS parked_article_embeddings RENAME TO article_embeddings"
+        )
+      end
+    end)
+  end
+
+  defp assert_wire_denied(ctx, delivery) do
+    assert [] = SupportDBCase.writes(ctx.support)
+
+    assert %{rows: [["cancelled", "dispatch_denied", 1]]} =
+             SupportDBCase.delivery_rows(ctx.support, "state, reason_code, attempt_count")
+
+    assert :ok = Deliver.perform(job(delivery.id))
+    assert [] = SupportDBCase.writes(ctx.support)
+  end
+
   test "a replaced delivery claim cannot dispatch or cancel the current worker" do
     ctx = prepare(:revocation)
 
@@ -834,6 +975,42 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
     Task.await(task)
   end
 
+  defp dispatch_at(ctx, :before_wire, id, change) do
+    parent = self()
+    original = ChatwootAdapter.fixture()
+
+    fixture =
+      Map.put(original, :before_wire, fn ->
+        send(parent, {:before_wire, self()})
+
+        receive do
+          :resume_before_wire -> :ok
+        after
+          4_000 -> :timeout
+        end
+      end)
+
+    Application.put_env(:voelgoed_ai, :support_fixture, fixture)
+    task = Task.async(fn -> Deliver.perform(job(id)) end)
+
+    try do
+      assert_receive {:before_wire, worker}, 2_000
+
+      assert %{rows: [["sending", true, 1]]} =
+               SupportDBCase.delivery_rows(
+                 ctx.support,
+                 "state, dispatch_authorized_at IS NOT NULL, attempt_count"
+               )
+
+      change.()
+      send(worker, :resume_before_wire)
+      Task.await(task)
+    after
+      Task.shutdown(task, :brutal_kill)
+      Application.put_env(:voelgoed_ai, :support_fixture, original)
+    end
+  end
+
   defp dispatch_at(_, :after_rank, id, _), do: Delivery.deliver(id)
 
   defp assert_newer_retained(nil), do: :ok
@@ -1107,6 +1284,8 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
              )
   end
 
+  defp invalidate(ctx, :collection_disable), do: disable_collection(ctx, ctx.collection)
+
   defp invalidate(ctx, :expiry),
     do: Agent.update(ctx.support.fake, &%{&1 | now: ctx.expires})
 
@@ -1147,6 +1326,11 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
 
   defp invalidate(ctx, :profile),
     do: change_index(ctx, "active_index_profile_id = 'stale-profile'")
+
+  defp disable_collection(ctx, collection) do
+    assert {:ok, %{status: :disabled}} =
+             invoke(KnowledgeCollection, :disable, %{id: collection.id}, ctx.knowledge.admin)
+  end
 
   defp change_index(ctx, assignment) do
     # Reproduce the locked publication change without a second embedding call.

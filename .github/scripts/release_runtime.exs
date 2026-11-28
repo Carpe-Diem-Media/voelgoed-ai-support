@@ -72,7 +72,8 @@ for operation <- [:reply, :open_for_handoff] do
       nil,
       [],
       DateTime.add(DateTime.utc_now(), 1),
-      %VoelgoedAi.Support.OutboundDelivery{control_epoch: 0}
+      %VoelgoedAi.Support.OutboundDelivery{control_epoch: 0},
+      0
     )
 end
 

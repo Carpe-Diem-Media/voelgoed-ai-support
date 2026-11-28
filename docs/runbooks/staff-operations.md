@@ -78,20 +78,22 @@ dispatch. Leave scope disabled whenever the current configuration or
 ownership cannot be verified.
 
 DB admission, reservation and dispatch checks run under the existing
-locks. Immediately before calling the fake transport, the Chatwoot
-adapter checks the emergency setting and takes one unlocked database
-snapshot. The intent must still be sending under the same claim and
-dispatch marker with a valid lease and deadline. The snapshot checks
-current control, inbox binding, assistant and session ownership epochs.
-A public reply also needs the current completed run and bot ownership.
-A handoff status write needs a current handoff-pending session.
+locks. Immediately before the fake transport, the Chatwoot adapter checks
+the emergency setting and authorizes the write in one read-only
+repeatable-read PostgreSQL transaction. The intent must still be sending
+under the same claim and dispatch marker with a valid lease and deadline.
+The snapshot checks the qualified destination, control, binding, assistant,
+ownership epochs and circuit generation. A public reply needs current bot
+ownership, its completed run, and no pending qualified input in that
+conversation. Evidenced replies use the same eligibility and content
+checks as retrieval, and the re-rendered bytes must match the authorized
+payload. A handoff status write uses its own handoff-pending guard.
 
-The snapshot has a 250 ms deadline and zero pool checkout retries.
-Denial cancels a matching proven-unissued claim and preserves any
-UNKNOWN state already recorded by recovery or a revocation. Worker
-loss after dispatch authorization still requires conservative recovery.
-A revocation can commit after the last read or while an already-issued
-request is in flight.
+The transaction has a 250 ms total budget and zero pool checkout retries.
+It ends before HTTP. A proven-unissued matching claim is cancelled on
+denial. A pending receipt and its job remain available for processing.
+Existing UNKNOWN still requires conservative recovery. A revocation can
+commit after the final snapshot or while a request is already in flight.
 
 The server checks local readiness before Enable takes the configuration
 locks. Under lock it checks the current admin grant, qualified binding

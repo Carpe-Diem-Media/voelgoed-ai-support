@@ -7,7 +7,7 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
 
   alias VoelgoedAi.Governance.EmergencyOverride
   alias VoelgoedAi.Repo
-  alias VoelgoedAi.Support.{Configuration, OutboundDelivery}
+  alias VoelgoedAi.Support.{Delivery, OutboundDelivery}
 
   defmodule Destination do
     @moduledoc "Server-derived qualification for one Chatwoot conversation."
@@ -134,12 +134,12 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   end
 
   @doc false
-  def write(operation, destination, args, deadline, %OutboundDelivery{} = claim)
+  def write(operation, destination, args, deadline, %OutboundDelivery{} = claim, generation)
       when operation in [:reply, :open_for_handoff] do
     with false <- Repo.in_transaction?(),
          %{adapter: {module, context}} <- configured_adapter(),
          false <- EmergencyOverride.asserted?(),
-         true <- Configuration.write_claim_current?(claim, now()),
+         true <- Delivery.current_for_wire?(operation, destination, args, claim, generation),
          false <- EmergencyOverride.asserted?() do
       budget = min(500, DateTime.diff(deadline, now(), :millisecond))
 

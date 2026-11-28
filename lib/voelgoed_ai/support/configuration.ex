@@ -295,18 +295,17 @@ defmodule VoelgoedAi.Support.Configuration do
   def lock_control, do: get(AutomationControl, :global, :for_update)
 
   @doc false
-  def write_claim_current?(
+  def current_write_claim(
         %OutboundDelivery{dispatch_authorized_at: %DateTime{} = authorized_at} = claim,
         now
       ) do
-    # One unlocked snapshot sees revocations committed before this read.
-    # A checkout failure denies this attempt without a second authorization read.
     with {:ok, id} <- Ecto.UUID.dump(claim.id),
-         {:ok, %{rows: [[1]]}} <-
+         {:ok, %{rows: [[session, binding, assistant, revision, run]]}} <-
            Ecto.Adapters.SQL.query(
              Repo,
              """
-             SELECT 1
+             SELECT s.id::text, b.id::text, a.id::text, a.active_revision_id::text,
+                    r.id::text
              FROM outbound_deliveries d
              JOIN support_sessions s ON s.id = d.session_id
              JOIN inbox_bindings b ON b.id = s.binding_id
@@ -348,15 +347,13 @@ defmodule VoelgoedAi.Support.Configuration do
              log: false,
              telemetry_event: nil
            ) do
-      true
+      {:ok, session, %{id: binding}, %Assistant{id: assistant, active_revision_id: revision}, run}
     else
-      _ -> false
+      _ -> {:error, :stale_claim}
     end
-  rescue
-    DBConnection.ConnectionError -> false
   end
 
-  def write_claim_current?(_, _), do: false
+  def current_write_claim(_, _), do: {:error, :stale_claim}
 
   defp change_grant(:grant_collection, assistant, revision, collection, grants) do
     with :ok <- eligible_grant(assistant, collection) do
