@@ -11,7 +11,7 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
   alias VoelgoedAi.Knowledge.Workers.FinalizePublication
   alias VoelgoedAi.Support.{Delivery, EvidenceReply, RunProcessing, SupportDecision, SupportRun}
   alias VoelgoedAi.Support.{BindingCircuit, ChatwootAdapter}
-  alias VoelgoedAi.Support.Workers.Deliver
+  alias VoelgoedAi.Support.Workers.{Deliver, ProcessEvent}
 
   for phase <- [:after_rank, :after_commit, :before_dispatch],
       change <- [:revocation, :expiry, :grant, :index_epoch, :human_takeover, :profile] do
@@ -589,6 +589,69 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
   end
 
   @tag :final_wire
+  @tag :processed_input_wire
+  test "a signed receipt processed into triage at before_wire fences the authorized reply" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+      support = ctx.support
+      message = support.event.message_id + 1
+      session_id = SupportDBCase.session_id(support)
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 SupportDBCase.append_public_input(support, message)
+
+                 assert {:ok, %{id: id}} =
+                          SupportDBCase.signed_receipt(%{
+                            support
+                            | event: %{support.event | message_id: message}
+                          })
+
+                 receipt_job = %Oban.Job{args: %{"event_id" => id}}
+                 assert :ok = ProcessEvent.perform(receipt_job)
+
+                 assert %{rows: [[^session_id, "dispatched", "triage", "awaiting_operator"]]} =
+                          SQL.query!(
+                            Repo,
+                            """
+                            SELECT session_id::text, state, disposition, reason_code
+                            FROM inbound_events WHERE id = $1
+                            """,
+                            [uuid(id)]
+                          )
+
+                 assert :ok = ProcessEvent.perform(receipt_job)
+               end)
+
+      assert [] = SupportDBCase.writes(support)
+      assert :ok = Deliver.perform(job(delivery.id))
+      assert [] = SupportDBCase.writes(support)
+
+      assert %{rows: [["unknown", "late_input", true, 1]]} =
+               SupportDBCase.delivery_rows(
+                 support,
+                 "state, uncertainty_reason, recovery_deadline_at IS NOT NULL, attempt_count"
+               )
+
+      assert [["support_worker", "outbound_delivery", "delivery_unknown", "late_input"]] =
+               SupportDBCase.audit_rows(:delivery_target_id, delivery.id)
+
+      assert %{rows: [[1]]} =
+               SQL.query!(
+                 Repo,
+                 """
+                 SELECT count(*) FROM oban_jobs
+                 WHERE worker = 'VoelgoedAi.Support.Workers.Reconcile'
+                   AND args->>'delivery_id' = $1
+                 """,
+                 [delivery.id]
+               )
+    end)
+  end
+
+  @tag :final_wire
   test "unrelated conversation input and a decoy collection disable leave one valid write" do
     ctx = prepare(:revocation)
 
@@ -599,7 +662,8 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
                dispatch_at(ctx, :before_wire, delivery.id, fn ->
                  disable_collection(ctx, ctx.other)
                  other = SupportDBCase.add_remote_conversation(ctx.support, 3)
-                 assert {:ok, _} = SupportDBCase.signed_receipt(other)
+                 assert {:ok, %{id: id}} = SupportDBCase.signed_receipt(other)
+                 assert :ok = ProcessEvent.perform(%Oban.Job{args: %{"event_id" => id}})
                end)
 
       assert :ok = Deliver.perform(job(delivery.id))

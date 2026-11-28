@@ -186,7 +186,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
 
     defp before_shadow_admission(config, session, input, now, history, proof) do
       with {:ok, session} <- mark_activity(session, input.event, now, history, proof),
-           :ok <- admit_slot(input.delivery),
+           :ok <- admit_slot(input.delivery, now),
            {:ok, request} <- pending_human_request(input.event, now, history, proof.texts),
            :ok <- route_explicit_request(config, session, input, now, request),
            :ok <- record_standalone_misuse(config, session, input, now, history, proof) do
@@ -318,7 +318,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
     %{event: event, batch: batch, delivery: delivery, deadline: deadline, position: position} =
       input
 
-    with :ok <- admit_slot(delivery),
+    with :ok <- admit_slot(delivery, now),
          {:ok, revision} <- Configuration.current_revision(config.assistant),
          :ok <- MisuseProtection.allowed(config, session, now),
          :ok <- authorize_capacity(batch),
@@ -385,13 +385,21 @@ defmodule VoelgoedAi.Support.RunProcessing do
     end
   end
 
-  defp admit_slot(%{state: :unknown}), do: {:error, :awaiting_operator}
+  defp admit_slot(%{state: :unknown}, _now), do: {:error, :awaiting_operator}
 
-  defp admit_slot(%{state: :sending, dispatch_authorized_at: time}) when not is_nil(time),
-    do: {:error, :awaiting_operator}
+  defp admit_slot(
+         %{purpose: :public_reply, state: :sending, dispatch_authorized_at: %DateTime{}} =
+           delivery,
+         now
+       ) do
+    # Once triaged, the new receipt no longer blocks the wire check as pending input.
+    # Fence the old claim in the same transaction and preserve possible remote effects.
+    with {:ok, _} <- Delivery.fence(delivery, now, :late_input),
+         do: {:error, :awaiting_operator}
+  end
 
-  defp admit_slot(%{purpose: :handoff_status}), do: {:error, :awaiting_operator}
-  defp admit_slot(_), do: :ok
+  defp admit_slot(%{purpose: :handoff_status}, _now), do: {:error, :awaiting_operator}
+  defp admit_slot(_, _now), do: :ok
 
   defp authorize_capacity(nil) do
     with {:ok, rows} <-
