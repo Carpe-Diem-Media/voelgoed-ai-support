@@ -860,8 +860,21 @@ defmodule VoelgoedAi.Intelligence.GenerationTest do
                settlement
              ])
 
-    # Recent migrations can depend on the installed VGAS-20 audit shape.
-    # Rewind them only for the SQL-only predecessor phase of this proof.
+    # Stop automation before rewinding operational safety migrations for
+    # the SQL-only predecessor phase. Preserve the financial hold and proof.
+    SupportDBCase.disable_automation(ctx.support)
+
+    # This one synthetic receipt models input that predates registration ordering.
+    assert %{num_rows: 1} =
+             SQL.query!(
+               Repo,
+               """
+               UPDATE inbound_events e SET registration_order = NULL
+               FROM run_inputs i WHERE i.run_id = $1 AND e.id = i.event_id
+               """,
+               [uuid(ctx.run_id)]
+             )
+
     newer = Ecto.Migrator.run(Repo, :down, to_exclusive: @finance_version)
 
     on_exit(fn ->

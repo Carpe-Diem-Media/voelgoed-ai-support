@@ -508,6 +508,37 @@ defmodule VoelgoedAi.Support.WorkflowTest do
     assert_overdue_without_handoff(ctx, receipt)
   end
 
+  @tag :input_disposition_fence
+  test "an overdue receipt without a handoff still fences an unexpired reply", ctx do
+    reply = SupportDBCase.prepare_reply(ctx)
+    now = VoelgoedAi.Support.ChatwootAdapter.now()
+
+    assert {:ok, receipt} =
+             Ingress.accept(%{
+               ctx.event
+               | message_id: ctx.event.message_id + 1,
+                 received_at: DateTime.add(now, -44)
+             })
+
+    Agent.update(ctx.fake, &Map.put(&1, :conversation_result, {:error, :scope_denied}))
+    SupportDBCase.block_next_conversation(ctx, self())
+    task = Task.async(fn -> RunProcessing.process_event(receipt) end)
+    assert_receive {:chatwoot_read, worker}, 1_000
+    SupportDBCase.advance_clock(ctx, 1)
+    send(worker, :resume_chatwoot_read)
+    assert :ok = Task.await(task)
+    Agent.update(ctx.fake, &Map.delete(&1, :conversation_result))
+
+    assert [["support_worker", "inbound_event", "missed_deadline", "deadline"]] =
+             SupportDBCase.audit_rows(:event_target_id, receipt)
+
+    assert %{rows: [["public_reply", "cancelled", "late_input"]]} =
+             SupportDBCase.delivery_rows(ctx, "purpose, state, reason_code")
+
+    assert :ok = Delivery.deliver(reply)
+    assert [] = SupportDBCase.writes(ctx)
+  end
+
   defp assert_overdue_without_handoff(ctx, receipt) do
     assert [["support_worker", "inbound_event", "missed_deadline", "deadline"]] =
              SupportDBCase.audit_rows(:event_target_id, receipt)
@@ -1138,5 +1169,64 @@ defmodule VoelgoedAi.Support.WorkflowTest do
              SupportDBCase.delivery_rows(ctx, "purpose, state")
 
     assert [{:handoff, _, _}] = SupportDBCase.writes(ctx)
+  end
+
+  test "an overdue queue episode deduplicates scans and re-arms after the backlog clears", ctx do
+    assert {:ok, receipt} = Ingress.accept(ctx.event)
+    SupportDBCase.advance_clock(ctx, 46)
+    assert :ok = Recovery.sweep()
+    assert :ok = Recovery.sweep()
+
+    assert %{rows: [[1, 1]]} = queue_alerts(ctx)
+
+    assert :ok = RunProcessing.process_event(receipt)
+    assert :ok = Recovery.sweep()
+    assert %{rows: [[1, 0]]} = queue_alerts(ctx)
+
+    next = SupportDBCase.next_conversation(ctx, 1)
+    assert {:ok, _} = Ingress.accept(next.event)
+    SupportDBCase.advance_clock(ctx, 46)
+    assert :ok = Recovery.sweep()
+    assert %{rows: [[2, 1]]} = queue_alerts(ctx)
+    assert [] = SupportDBCase.writes(ctx)
+  end
+
+  defp queue_alerts(ctx) do
+    SQL.query!(
+      Repo,
+      """
+      SELECT count(*), count(*) FILTER (WHERE closed_at IS NULL)
+      FROM support_alert_episodes WHERE binding_id = $1 AND kind = 'queue_overdue'
+      """,
+      [Ecto.UUID.dump!(ctx.binding_id)]
+    )
+  end
+
+  test "an operator can route under disable with a terminal intent that cannot replay", ctx do
+    assert {:ok, event_id} = Ingress.accept(ctx.event)
+    assert :ok = RunProcessing.process_event(event_id)
+    session_id = SupportDBCase.session_id(ctx)
+    SupportDBCase.disable_automation(ctx)
+
+    assert {:ok, %{state: :handoff_pending}} = Support.request_handoff(ctx.operator, session_id)
+    assert {:error, :invalid_transition} = Support.request_handoff(ctx.operator, session_id)
+
+    assert %{rows: [[delivery_id, "cancelled", 0]]} =
+             SupportDBCase.delivery_rows(ctx, "id::text, state, attempt_count")
+
+    SupportDBCase.enable_automation(ctx)
+    assert :ok = Delivery.deliver(delivery_id)
+    assert :ok = Recovery.reconcile(delivery_id)
+    assert [] = SupportDBCase.writes(ctx)
+
+    assert %{rows: [[1]]} =
+             SQL.query!(
+               Repo,
+               """
+               SELECT count(*) FROM audit_events
+               WHERE session_target_id = $1 AND event = 'request_handoff'
+               """,
+               [Ecto.UUID.dump!(session_id)]
+             )
   end
 end

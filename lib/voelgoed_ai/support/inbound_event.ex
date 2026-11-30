@@ -15,7 +15,12 @@ defmodule VoelgoedAi.Support.InboundEvent do
       external_inbox_id: :bigint,
       conversation_id: :bigint,
       message_id: :bigint,
-      contact_id: :bigint
+      contact_id: :bigint,
+      registration_order: :bigint
+    )
+
+    migration_defaults(
+      registration_order: ~s|fragment("nextval('inbound_event_registration_order'::regclass)")|
     )
 
     references do
@@ -153,6 +158,8 @@ defmodule VoelgoedAi.Support.InboundEvent do
     attribute(:cooldown_until, :utc_datetime_usec, public?: true)
     attribute(:processed_at, :utc_datetime_usec, public?: true, allow_nil?: true)
     attribute(:correlation_id, :uuid, public?: true, allow_nil?: false)
+    # Predecessor receipts lack a causal registration order.
+    attribute(:registration_order, :integer, generated?: true, writable?: false)
     create_timestamp(:inserted_at)
     update_timestamp(:updated_at)
   end

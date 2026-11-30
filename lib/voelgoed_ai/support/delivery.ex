@@ -6,6 +6,7 @@ defmodule VoelgoedAi.Support.Delivery do
 
   use VoelgoedAi.Support.WorkStore, [:read, :update]
 
+  alias Ecto.Adapters.SQL
   alias VoelgoedAi.Knowledge.Retrieval
   alias VoelgoedAi.Repo
 
@@ -22,11 +23,13 @@ defmodule VoelgoedAi.Support.Delivery do
     Recovery,
     RunProcessing,
     SupportRun,
+    SupportSession,
     SystemAudit
   }
 
   alias VoelgoedAi.Support.Workers.{Reconcile, Sweep}
 
+  @wire_check_ms 250
   @request_margin_ms 750
   @lease_seconds 5
   @max_reads 3
@@ -52,8 +55,9 @@ defmodule VoelgoedAi.Support.Delivery do
          {:ok, {:dispatch_current, text}} <-
            with_delivery(id, fn config, session, delivery, _ ->
              dispatch_current(config, session, delivery, authorized, generation, fresh, text)
-           end) do
-      result = post(session, authorized, text)
+           end),
+         :ok <- fixture_barrier(:before_wire) do
+      result = post(session, authorized, text, generation)
 
       case with_delivery(id, &settle(&1, &2, &3, &4, authorized, result, generation)) do
         {:ok, %{state: :unknown, purpose: :handoff_status}} when result == :ok ->
@@ -63,11 +67,14 @@ defmodule VoelgoedAi.Support.Delivery do
           RunProcessing.job_result(settled)
       end
     else
-      {:ok, {:probe, session, deadline, generation}} ->
+      {:ok, {:probe, session, deadline, generation, epochs}} ->
         observation = ChatwootAdapter.observe(session, deadline)
 
-        with_delivery(id, fn config, _, _, now ->
-          :ok = BindingCircuit.finish_probe(config.binding, generation, now, observation)
+        with_delivery(id, fn config, current, _, now ->
+          if Ownership.current?(config, current, epochs) do
+            :ok = BindingCircuit.finish_probe(config.binding, generation, now, observation)
+          end
+
           {:ok, :probe_finished}
         end)
         |> RunProcessing.job_result()
@@ -178,7 +185,10 @@ defmodule VoelgoedAi.Support.Delivery do
 
           {:probe, generation} ->
             with {:ok, _} <- fence(delivery, now, :unavailable),
-                 do: {:ok, {:probe, session, delivery.deadline_at, generation}}
+                 do:
+                   {:ok,
+                    {:probe, session, delivery.deadline_at, generation,
+                     Ownership.epoch_snapshot(config, session)}}
 
           :open ->
             fence(delivery, now, :unavailable)
@@ -439,12 +449,19 @@ defmodule VoelgoedAi.Support.Delivery do
   defp check_evidenced_claim(_, _, _, _), do: :ok
 
   defp render_evidenced(config, delivery, {:ok, context}) do
+    if Base.encode16(context.commitment, case: :lower) == config.run.context_digest,
+      do: render_current_evidence(config, delivery),
+      else: {:error, :stale_evidence}
+  end
+
+  defp render_evidenced(_, _, _), do: {:error, :history_changed}
+
+  defp render_current_evidence(config, delivery) do
     run = config.run
 
     with true <- run.retention_state != :purged,
          true <- run.decision == :typed_reply and is_nil(run.shadow_disposition),
          true <- DateTime.compare(run.deadline_at, delivery.deadline_at) == :eq,
-         true <- Base.encode16(context.commitment, case: :lower) == run.context_digest,
          {:ok, evidence} <- Retrieval.at_dispatch(&evidence_owner/0, config, run),
          {:ok, text} <- EvidenceReply.render(run.typed_decision, evidence),
          true <- EvidenceReply.digest(run, text) == delivery.payload_digest do
@@ -454,8 +471,6 @@ defmodule VoelgoedAi.Support.Delivery do
       error -> error
     end
   end
-
-  defp render_evidenced(_, _, _), do: {:error, :history_changed}
 
   defp dispatch_current(config, session, delivery, authorized, generation, fresh, text) do
     now = ChatwootAdapter.now()
@@ -518,7 +533,74 @@ defmodule VoelgoedAi.Support.Delivery do
 
   defp dispatch_payload(_, _, _, _, text), do: {:ok, {:dispatch_current, text}}
 
-  defp post(session, delivery, text) do
+  @doc false
+  def current_for_wire?(operation, destination, args, claim, circuit_generation) do
+    started = System.monotonic_time(:millisecond)
+
+    # Claim, pending receipts and evidence must describe the same committed
+    # snapshot. This transaction takes no row locks and ends before HTTP.
+    result =
+      Repo.transact(
+        fn ->
+          with {:ok, _} <-
+                 SQL.query(Repo, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", [],
+                   log: false,
+                   telemetry_event: nil
+                 ),
+               {:ok, session_id, binding, assistant, run_id} <-
+                 Configuration.current_write_claim(claim, ChatwootAdapter.now()),
+               {:ok, %SupportSession{} = session} <- Ownership.get(SupportSession, session_id),
+               true <- ChatwootAdapter.in_scope?(session),
+               true <- ChatwootAdapter.destination(session) == destination,
+               true <- BindingCircuit.closed?(binding, circuit_generation),
+               :ok <- check_wire_payload(operation, args, session, assistant, run_id, claim) do
+            {:ok, :authorized}
+          else
+            _ -> {:error, :dispatch_denied}
+          end
+        end,
+        timeout: @wire_check_ms,
+        checkout_retries: 0
+      )
+
+    result == {:ok, :authorized} and
+      System.monotonic_time(:millisecond) - started < @wire_check_ms and
+      DateTime.diff(ChatwootAdapter.now(), claim.last_read_at, :millisecond) < 2_000
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> false
+  end
+
+  defp check_wire_payload(
+         :reply,
+         [text, ref],
+         session,
+         assistant,
+         run_id,
+         %{purpose: :public_reply, operation_ref: ref} = claim
+       ) do
+    with {:ok, false} <- newer_input?(session, claim),
+         {:ok, %SupportRun{} = run} <- Ownership.get(SupportRun, run_id),
+         {:ok, ^text} <- current_wire_reply(%{assistant: assistant, run: run}, claim) do
+      :ok
+    else
+      _ -> {:error, :dispatch_denied}
+    end
+  end
+
+  defp check_wire_payload(:open_for_handoff, [ref], _, _, _, %{
+         purpose: :handoff_status,
+         operation_ref: ref
+       }),
+       do: :ok
+
+  defp check_wire_payload(_, _, _, _, _, _), do: {:error, :dispatch_denied}
+
+  defp current_wire_reply(config, %{payload_digest: digest} = claim) when is_binary(digest),
+    do: render_current_evidence(config, claim)
+
+  defp current_wire_reply(config, claim), do: render(config, claim)
+
+  defp post(session, delivery, text, generation) do
     deadline = earlier(delivery.deadline_at, delivery.lease_expires_at)
 
     if DateTime.diff(deadline, ChatwootAdapter.now(), :millisecond) > @request_margin_ms do
@@ -526,10 +608,24 @@ defmodule VoelgoedAi.Support.Delivery do
 
       case delivery.purpose do
         :public_reply ->
-          ChatwootAdapter.call(:reply, destination, [text, delivery.operation_ref], deadline)
+          ChatwootAdapter.write(
+            :reply,
+            destination,
+            [text, delivery.operation_ref],
+            deadline,
+            delivery,
+            generation
+          )
 
         :handoff_status ->
-          ChatwootAdapter.call(:open_for_handoff, destination, [delivery.operation_ref], deadline)
+          ChatwootAdapter.write(
+            :open_for_handoff,
+            destination,
+            [delivery.operation_ref],
+            deadline,
+            delivery,
+            generation
+          )
       end
     else
       {:error, {:not_issued, :deadline}}
@@ -537,8 +633,15 @@ defmodule VoelgoedAi.Support.Delivery do
   end
 
   defp settle(config, session, delivery, now, claim, result, generation) do
-    if current_claim?(delivery, claim) and DateTime.compare(now, delivery.lease_expires_at) == :lt do
-      :ok = BindingCircuit.record(config.binding, generation, now, result)
+    denied_before_write? =
+      result in [{:error, {:not_issued, :disabled}}, {:error, {:not_issued, :deadline}}]
+
+    if current_claim?(delivery, claim) and
+         (denied_before_write? or DateTime.compare(now, delivery.lease_expires_at) == :lt) do
+      if not denied_before_write? and config.binding.security_epoch == claim.binding_epoch do
+        :ok = BindingCircuit.record(config.binding, generation, now, result)
+      end
+
       finish_post(session, delivery, now, result)
     else
       {:ok, :stale_claim}
@@ -550,6 +653,12 @@ defmodule VoelgoedAi.Support.Delivery do
     if destination == ChatwootAdapter.destination(session),
       do: confirm(delivery, now, id, :accepted),
       else: unknown(delivery, now, :ambiguous_write)
+  end
+
+  defp finish_post(_, delivery, _now, {:error, {:not_issued, :disabled}}) do
+    with {:ok, row} <- store_update(delivery, :cancel, %{reason_code: :dispatch_denied}) do
+      audit_handoff_failure(row, :no_effect)
+    end
   end
 
   defp finish_post(_, delivery, _now, {:error, {:not_issued, :deadline}}),

@@ -6,6 +6,7 @@ defmodule VoelgoedAi.Support.Ownership do
 
   use VoelgoedAi.Support.WorkStore, [:read, :create, :update]
 
+  alias VoelgoedAi.Governance.EmergencyOverride
   alias VoelgoedAi.Repo
   alias VoelgoedAi.Support.{ChatwootAdapter, Configuration, InboundEvent, OutboundDelivery}
   alias VoelgoedAi.Support.{SupportRun, SupportSession}
@@ -21,7 +22,11 @@ defmodule VoelgoedAi.Support.Ownership do
          true <- ChatwootAdapter.in_scope?(candidate),
          {:ok, config} <- Configuration.lock_inbox(Map.take(candidate, @inbox)),
          {:ok, %SupportSession{} = session} <- get(SupportSession, id, lock: true) do
-      operation.(config, session, ChatwootAdapter.now())
+      if session.binding_id == config.binding.id do
+        operation.(config, session, ChatwootAdapter.now())
+      else
+        {:error, :scope_denied}
+      end
     else
       {:ok, nil} -> {:error, :scope_denied}
       false -> {:error, :scope_denied}
@@ -91,7 +96,8 @@ defmodule VoelgoedAi.Support.Ownership do
 
   @doc false
   def write_enabled?(config) do
-    permitted?(config) and config.binding.operating_mode == :automatic and
+    not EmergencyOverride.blocked?(config.control) and permitted?(config) and
+      config.binding.operating_mode == :automatic and
       config.control.status == :enabled and config.control.mode == :fake and
       ChatwootAdapter.write_fixture?()
   end
@@ -100,6 +106,7 @@ defmodule VoelgoedAi.Support.Ownership do
     @doc false
     def shadow_fixture?(binding) do
       ChatwootAdapter.in_scope?(binding) and
+        (binding.operating_mode != :assisted or ChatwootAdapter.fixture()[:assisted_draft] == true) and
         match?(
           %{
             shadow_evaluation: true,
@@ -118,7 +125,8 @@ defmodule VoelgoedAi.Support.Ownership do
 
   @doc false
   def shadow_evaluation_enabled?(config) do
-    permitted?(config) and config.binding.operating_mode == :shadow and
+    not EmergencyOverride.blocked?(config.control) and permitted?(config) and
+      config.binding.operating_mode in [:shadow, :assisted] and
       config.control.status == :enabled and config.control.mode == :shadow_test and
       shadow_fixture?(config.binding)
   end
@@ -143,7 +151,7 @@ defmodule VoelgoedAi.Support.Ownership do
   def pending_input?(session, except_id \\ nil) do
     where =
       session
-      |> Map.take([:installation_ref, :external_account_id, :external_inbox_id, :conversation_id])
+      |> Map.take([:contact_id | @conversation])
       |> Map.merge(%{kind: :input, state: :dispatched, disposition: :pending})
 
     where = if except_id, do: Map.put(where, :id, %{not_eq: except_id}), else: where
@@ -284,11 +292,27 @@ defmodule VoelgoedAi.Support.Ownership do
     if write_enabled?(config) do
       stage_handoff(config, session, now, :explicit_handoff)
     else
-      {:error, :disabled}
+      request_local_locked(config, session, now)
     end
   end
 
   def request_locked(_, _, _), do: {:error, :invalid_transition}
+
+  @doc false
+  def request_local_locked(config, %{state: :bot_active} = session, now) do
+    with true <- ChatwootAdapter.in_scope?(config.binding),
+         :ok <- fence(session, now, :explicit_handoff),
+         {:ok, session} <- store_update(session, :request_handoff, next_epoch(session)),
+         {:ok, intent} <- create_intent(config, session, nil, :handoff_status, now),
+         {:ok, _} <- store_update(intent, :cancel, %{reason_code: :explicit_handoff}) do
+      {:ok, session}
+    else
+      false -> {:error, :scope_denied}
+      error -> error
+    end
+  end
+
+  def request_local_locked(_, _, _), do: {:error, :invalid_transition}
 
   @doc false
   def route_overdue_locked(
@@ -363,6 +387,16 @@ defmodule VoelgoedAi.Support.Ownership do
 
   @doc false
   def prepare(config, session, run, purpose, deadline) do
+    with {:ok, row} <- create_intent(config, session, run, purpose, deadline),
+         {:ok, _} <- enqueue(Deliver, %{"delivery_id" => row.id}),
+         {:ok, _} <- enqueue(Sweep, %{"delivery_id" => row.id}, scheduled_at: deadline) do
+      {:ok, row}
+    end
+  end
+
+  # A manual local route commits a cancelled intent without a delivery job.
+  # The durable state remains terminal even if a stale delivery job reappears.
+  defp create_intent(config, session, run, purpose, deadline) do
     {purpose, payload_digest} =
       case purpose do
         {:typed_reply, digest} -> {:public_reply, digest}
@@ -379,16 +413,8 @@ defmodule VoelgoedAi.Support.Ownership do
       deadline_at: deadline
     }
 
-    with {:ok, attrs} <- template(delivery, config, run),
-         {:ok, row} <-
-           store_create(
-             OutboundDelivery,
-             :prepare,
-             Map.merge(attrs, epoch_snapshot(config, session))
-           ),
-         {:ok, _} <- enqueue(Deliver, %{"delivery_id" => row.id}),
-         {:ok, _} <- enqueue(Sweep, %{"delivery_id" => row.id}, scheduled_at: deadline) do
-      {:ok, row}
+    with {:ok, attrs} <- template(delivery, config, run) do
+      store_create(OutboundDelivery, :prepare, Map.merge(attrs, epoch_snapshot(config, session)))
     end
   end
 
@@ -421,15 +447,50 @@ defmodule VoelgoedAi.Support.Ownership do
   @doc false
   def in_transaction(fun), do: Repo.transact(fun)
 
-  defp fence(session, now, reason) do
+  @doc false
+  def fence_unincorporated_input(%{kind: kind} = event, now) when kind in [:input, :oversize] do
+    with {:ok, session} <- lock_latest(event) do
+      fence_unincorporated_input(event, session, now)
+    end
+  end
+
+  def fence_unincorporated_input(_, _), do: :ok
+
+  @doc false
+  def fence_unincorporated_input(
+        %{kind: kind, contact_id: contact} = event,
+        %{contact_id: contact} = session,
+        now
+      )
+      when kind in [:input, :oversize] do
+    if Map.take(event, @conversation) == Map.take(session, @conversation) do
+      # An expired pending reply has already lost permission to send. Leave it
+      # to deadline recovery, while still settling ambiguity on sending claims.
+      fence_work(session, now, :late_input, %{
+        purpose: :public_reply,
+        or: [%{state: :sending}, %{deadline_at: %{greater_than: now}}]
+      })
+    else
+      :ok
+    end
+  end
+
+  def fence_unincorporated_input(_, _, _), do: :ok
+
+  defp fence(session, now, reason), do: fence_work(session, now, reason, %{})
+
+  defp fence_work(session, now, reason, filter) do
     with {:ok, run} <- active_run(session, lock: true),
-         :ok <- cancel_run(run, now, reason),
-         {:ok, rows} <-
-           store_read(
-             OutboundDelivery,
-             :for_session,
-             %{},
-             %{session_id: session.id, state: %{in: [:pending, :sending]}},
+         :ok <- cancel_run(run, now, reason) do
+      fence_deliveries(session, now, reason, filter)
+    end
+  end
+
+  defp fence_deliveries(session, now, reason, filter) do
+    where = Map.merge(filter, %{session_id: session.id, state: %{in: [:pending, :sending]}})
+
+    with {:ok, rows} <-
+           store_read(OutboundDelivery, :for_session, %{}, where,
              lock: true,
              many: true,
              sort: [:id]
