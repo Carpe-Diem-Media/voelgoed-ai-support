@@ -9,9 +9,9 @@ defmodule VoelgoedAi.Feasibility.EntraStore do
     port = Keyword.fetch!(config, :port)
 
     true =
-      port == 55433 or
-        (port in [55434, 55436, 55437] and config[:hostname] == "127.0.0.1" and
-           System.get_env("VGAS_VERIFY_PGVECTOR") == "true")
+      config[:hostname] == "127.0.0.1" and
+        (port == 55433 or
+           (port in [55434, 55436, 55437] and System.get_env("VGAS_VERIFY_PGVECTOR") == "true"))
 
     %{rows: [["vgas_test", "vgas_test"]]} =
       Repo.query!("SELECT current_database(), current_user")

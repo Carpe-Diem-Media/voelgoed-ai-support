@@ -112,8 +112,9 @@ role-creation privilege. To run a migration lane, start a fresh container for
 each lane. Apply that lane's predecessor steps from the workflow before running
 the candidate migrations. The F04 guard accepts only loopback on 55434, 55436
 or 55437. Before creating fixtures it checks the database, the role, and the
-PostgreSQL and vector versions. The older F08 guard also accepts 55433 without
-a host check; VGAS-24 tracks narrowing it.
+PostgreSQL and vector versions. The F08 fixture also accepts the DevCore TEST
+port 55433. It requires 127.0.0.1 before querying either target and still
+checks the expected database and role.
 
 The orchestrator's own runs used an approved local helper. It wraps these same
 steps, adds cleanup reporting and strips provider keys. Its use is optional.
