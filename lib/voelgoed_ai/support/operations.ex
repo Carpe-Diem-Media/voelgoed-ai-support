@@ -255,7 +255,7 @@ defmodule VoelgoedAi.Support.Operations do
       end
     end
 
-    # Use local registration order and the draft’s current input coverage.
+    # Legacy receipts precede every numbered receipt, but cannot establish draft freshness.
     # A quarantined receipt can qualify for the same destination without a session link.
     defp current_draft(id) do
       rows(
@@ -265,15 +265,14 @@ defmodule VoelgoedAi.Support.Operations do
         JOIN inbox_bindings b ON b.id = s.binding_id JOIN assistants a ON a.id = b.assistant_id
         CROSS JOIN automation_controls c
         JOIN LATERAL (
-          SELECT e.inserted_at, e.id
+          SELECT MAX(e.registration_order) AS registration_order
           FROM run_inputs i JOIN inbound_events e ON e.id = i.event_id
           WHERE i.run_id = r.id AND i.current AND e.session_id = s.id
             AND e.contact_id = s.contact_id AND e.kind = 'input'
             AND e.state = 'dispatched' AND e.disposition = 'covered'
-          ORDER BY e.inserted_at DESC, e.id DESC LIMIT 1
         ) covered ON TRUE
         WHERE r.session_id = $1 AND r.assisted_draft AND r.state = 'completed'
-          AND r.decision = 'no_send'
+          AND r.decision = 'no_send' AND covered.registration_order IS NOT NULL
           AND r.retention_state IS DISTINCT FROM 'purged' AND r.retention_state IS DISTINCT FROM 'held'
           AND s.state = 'bot_active' AND NOT s.human_inhibit AND b.operating_mode = 'assisted'
           AND b.status = 'enabled' AND a.status = 'active' AND a.audience = 'public'
@@ -291,10 +290,10 @@ defmodule VoelgoedAi.Support.Operations do
               AND newer.kind IN ('input', 'oversize')
               AND (
                 (newer.state = 'dispatched' AND newer.disposition = 'pending')
-                OR (newer.inserted_at, newer.id) > (covered.inserted_at, covered.id)
+                OR newer.registration_order > covered.registration_order
               )
           )
-        ORDER BY r.finished_at DESC, r.id DESC LIMIT 1
+        ORDER BY covered.registration_order DESC LIMIT 1
         """,
         [id, ChatwootAdapter.now()]
       )

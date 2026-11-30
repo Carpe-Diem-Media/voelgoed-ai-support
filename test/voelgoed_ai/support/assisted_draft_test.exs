@@ -57,7 +57,7 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
   end
 
   test "a stale review control on a connected staff page cannot reveal the draft" do
-    {ctx, staff, _id} = draft_fixture()
+    {ctx, staff, id} = draft_fixture()
     page = read_page(staff, "/staff/operations/#{SupportDBCase.session_id(ctx.support)}")
     session = %{"staff" => {staff.id, staff.generation, staff.expiry, staff.binding}}
 
@@ -69,6 +69,8 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
     assert render_click(element(view, button)) =~ approved(:en)
 
     receipt = register_next(ctx.support)
+    regress_registration_clock(receipt.id, id)
+    assert_unavailable(ctx, staff, id)
     process_without_history(ctx.support, receipt.id, nil)
     assert disposition(receipt.id) == "history_changed"
     assert has_element?(view, button)
@@ -100,7 +102,7 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
   end
 
   @tag :draft_freshness
-  test "oversize quarantine without a session link makes the draft unavailable" do
+  test "equal-time oversize quarantine with a lower UUID invalidates the draft" do
     {ctx, staff, id} = draft_fixture()
     incoming = next_support(ctx.support)
     oversize = &Map.put(&1, "content", String.duplicate("a", 3_001))
@@ -108,13 +110,53 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
     assert SupportDBCase.signed_request(incoming, oversize).status == 204
     assert SupportDBCase.signed_request(incoming, oversize).status == 204
 
-    assert %{rows: [["quarantined", "triage", nil]]} =
+    assert %{rows: [[receipt_id, "quarantined", "triage", nil, order]]} =
              Repo.query!(
-               "SELECT state, disposition, session_id FROM inbound_events WHERE message_id = $1",
+               "SELECT id, state, disposition, session_id, registration_order FROM inbound_events WHERE message_id = $1",
                [incoming.event.message_id]
              )
 
+    # Oversize receipts have neither a job nor run membership.
+    assert %{num_rows: 1} =
+             Repo.query!(
+               """
+               UPDATE inbound_events e
+               SET inserted_at = covered.inserted_at, id = $3
+               FROM run_inputs i JOIN inbound_events covered ON covered.id = i.event_id
+               WHERE e.id = $1 AND i.run_id = $2 AND $3 < covered.id
+                 AND e.registration_order > covered.registration_order
+               """,
+               [receipt_id, uuid(id), uuid("00000000-0000-7000-8000-000000000001")]
+             )
+
+    assert SupportDBCase.signed_request(incoming, oversize).status == 204
+
+    assert %{rows: [[^order]]} =
+             Repo.query!("SELECT registration_order FROM inbound_events WHERE message_id = $1", [
+               incoming.event.message_id
+             ])
+
     assert_unavailable(ctx, staff, id)
+  end
+
+  test "legacy coverage alone cannot establish freshness for an assisted draft" do
+    {ctx, staff, id} = draft_fixture()
+
+    # The migration leaves predecessor receipts with no registration order.
+    assert %{num_rows: 1} =
+             Repo.query!(
+               """
+               UPDATE inbound_events e SET registration_order = NULL
+               FROM run_inputs i WHERE i.run_id = $1 AND e.id = i.event_id
+               """,
+               [uuid(id)]
+             )
+
+    assert_unavailable(ctx, staff, id)
+    newer = queue(ctx, question(:en), 1)
+    assert :ok = perform(newer)
+    assert_available(ctx, staff, newer)
+    assert {:error, :unavailable} = RunProcessing.review_draft(staff, id)
   end
 
   @tag :draft_freshness
@@ -147,6 +189,7 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
     try do
       assert_receive {:chatwoot_read, worker}, 1_000
       receipt = register_next(ctx.support)
+      regress_registration_clock(receipt.id, id)
       assert :ok = RunProcessing.process_event(receipt.id)
       assert "history_changed" == disposition(receipt.id)
       send(worker, :resume_chatwoot_read)
@@ -350,6 +393,18 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
     after
       if failure, do: Agent.update(support.fake, &Map.delete(&1, failure))
     end
+  end
+
+  defp regress_registration_clock(receipt_id, run_id) do
+    assert %{num_rows: 1} =
+             Repo.query!(
+               """
+               UPDATE inbound_events e SET inserted_at = covered.inserted_at - interval '1 second'
+               FROM run_inputs i JOIN inbound_events covered ON covered.id = i.event_id
+               WHERE e.id = $1 AND i.run_id = $2
+               """,
+               [uuid(receipt_id), uuid(run_id)]
+             )
   end
 
   defp disposition(id) do

@@ -50,9 +50,15 @@ rules. VGAS-28 supplies the purge and replay rules.
   account, inbox, conversation and contact. Pending input and input
   registered after the draft's latest covered receipt make it unavailable,
   including after triage, quarantine or coverage by a later batch. An
-  incomplete Chatwoot history cannot restore review authority. The run and
-  its retention history stay intact. A new draft can become eligible after
-  it covers current input and passes the same checks.
+  incomplete Chatwoot history cannot restore review authority. PostgreSQL
+  assigns each receipt its registration order inside the existing ingress
+  transaction and configuration lock. This order applies to local freshness.
+  Verified Chatwoot history still determines conversation order. The
+  migration leaves historical receipts unnumbered, so a draft with only
+  historical coverage stays unavailable. Pending historical receipts still
+  block review. A new draft can qualify after it covers current, numbered
+  input and passes the same checks. Completed runs and retention history
+  stay intact. Rollback refuses to remove recorded registration order.
 - A shadow result, edited context, revoked evidence, held or purged text,
   or expired run makes the draft unavailable. The page clears a displayed
   draft on refresh, navigation, another review or expiry. Staff review

@@ -82,6 +82,8 @@ defmodule VoelgoedAi.Support.Ingress do
 
   defp acknowledge(_, _), do: {:error, :receipt_storage}
 
+  # The INSERT allocates registration order while the configuration lock is held.
+  # The lock stays held through commit, so another receipt cannot overtake it.
   defp register(event, config) do
     attrs = Map.put(event, :correlation_id, Ash.UUIDv7.generate())
 
