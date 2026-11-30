@@ -11,6 +11,7 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
   alias VoelgoedAi.Knowledge.Workers.FinalizePublication
   alias VoelgoedAi.Support.{Delivery, EvidenceReply, RunProcessing, SupportDecision, SupportRun}
   alias VoelgoedAi.Support.{BindingCircuit, ChatwootAdapter}
+  alias VoelgoedAi.Support.SystemAudit
   alias VoelgoedAi.Support.Workers.{Deliver, ProcessEvent}
 
   for phase <- [:after_rank, :after_commit, :before_dispatch],
@@ -676,6 +677,172 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
     end)
   end
 
+  for read <- [:conversation_result, :history_result],
+      phase <- [:pending, :after_claim, :before_wire, :unknown] do
+    @tag :inbound_read_failure
+    test "#{read} failure fences a public reply at #{phase} when the newer input is triaged" do
+      ctx = prepare(:revocation)
+
+      with_ranked(ctx, fn target ->
+        assert {:ok, delivery} = complete(ctx, target)
+        phase = unquote(phase)
+        support = ctx.support
+
+        if phase == :unknown do
+          SupportDBCase.write_mode(support, :timeout)
+          assert :ok = Deliver.perform(job(delivery.id))
+        end
+
+        prior_writes = SupportDBCase.writes(support)
+
+        assert :ok =
+                 dispatch_at(ctx, phase, delivery.id, fn ->
+                   receipt = newer_receipt_job(support)
+
+                   assert :ok =
+                            with_inbound_read_failure(support, unquote(read), fn ->
+                              ProcessEvent.perform(receipt)
+                            end)
+
+                   assert receipt_disposition(receipt) == [["triage", "unavailable"]]
+                   assert :ok = ProcessEvent.perform(receipt)
+                   :ok
+                 end)
+
+        assert SupportDBCase.writes(support) == prior_writes
+        assert :ok = Deliver.perform(job(delivery.id))
+        assert SupportDBCase.writes(support) == prior_writes
+
+        assert %{rows: [state]} =
+                 SupportDBCase.delivery_rows(support, "state, reason_code, uncertainty_reason")
+
+        expected_state =
+          case phase do
+            :unknown -> ["unknown", nil, "ambiguous_write"]
+            :before_wire -> ["unknown", nil, "late_input"]
+            _ -> ["cancelled", "late_input", nil]
+          end
+
+        assert state == expected_state
+
+        expected_jobs = if phase in [:before_wire, :unknown], do: 1, else: 0
+        assert reconciliation_jobs(delivery.id) == expected_jobs
+      end)
+    end
+  end
+
+  @tag :inbound_read_failure
+  test "failed fencing rolls back the read-failure triage and allows one safe retry" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+      support = ctx.support
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 receipt = newer_receipt_job(support)
+
+                 with_inbound_read_failure(support, :history_result, fn ->
+                   Process.put({SystemAudit, :reject_audit}, :delivery_unknown)
+
+                   try do
+                     assert {:error, _} = ProcessEvent.perform(receipt)
+                   after
+                     Process.delete({SystemAudit, :reject_audit})
+                   end
+
+                   assert [["pending", nil]] = receipt_disposition(receipt)
+                   assert %{rows: [["sending"]]} = SupportDBCase.delivery_rows(support, "state")
+                   assert reconciliation_jobs(delivery.id) == 0
+                   assert [] = SupportDBCase.audit_rows(:delivery_target_id, delivery.id)
+
+                   assert :ok = ProcessEvent.perform(receipt)
+                   assert [["triage", "unavailable"]] = receipt_disposition(receipt)
+                   assert :ok = ProcessEvent.perform(receipt)
+                 end)
+               end)
+
+      assert %{rows: [["unknown"]]} = SupportDBCase.delivery_rows(support, "state")
+      assert reconciliation_jobs(delivery.id) == 1
+
+      assert [["support_worker", "outbound_delivery", "delivery_unknown", "late_input"]] =
+               SupportDBCase.audit_rows(:delivery_target_id, delivery.id)
+
+      assert [] = SupportDBCase.writes(support)
+    end)
+  end
+
+  @tag :inbound_read_failure
+  test "read-failure triage in an unrelated conversation preserves a valid reply" do
+    ctx = prepare(:revocation)
+
+    with_ranked(ctx, fn target ->
+      assert {:ok, delivery} = complete(ctx, target)
+
+      assert :ok =
+               dispatch_at(ctx, :before_wire, delivery.id, fn ->
+                 other = SupportDBCase.add_remote_conversation(ctx.support, 3)
+                 assert {:ok, %{id: id}} = SupportDBCase.signed_receipt(other)
+                 receipt = %Oban.Job{args: %{"event_id" => id}}
+
+                 assert :ok =
+                          with_inbound_read_failure(other, :conversation_result, fn ->
+                            ProcessEvent.perform(receipt)
+                          end)
+
+                 assert [["triage", "unavailable"]] = receipt_disposition(receipt)
+               end)
+
+      assert :ok = Deliver.perform(job(delivery.id))
+      assert [{:reply, _, text, _}] = SupportDBCase.writes(ctx.support)
+      assert text == target.answer
+    end)
+  end
+
+  defp newer_receipt_job(support) do
+    message_id = support.event.message_id + 1
+    SupportDBCase.append_public_input(support, message_id)
+
+    assert {:ok, %{id: id}} =
+             SupportDBCase.signed_receipt(%{
+               support
+               | event: %{support.event | message_id: message_id}
+             })
+
+    %Oban.Job{args: %{"event_id" => id}}
+  end
+
+  defp receipt_disposition(%Oban.Job{args: %{"event_id" => id}}) do
+    SQL.query!(Repo, "SELECT disposition, reason_code FROM inbound_events WHERE id = $1", [
+      uuid(id)
+    ]).rows
+  end
+
+  defp reconciliation_jobs(id) do
+    assert %{rows: [[count]]} =
+             SQL.query!(
+               Repo,
+               """
+               SELECT count(*) FROM oban_jobs
+               WHERE worker = 'VoelgoedAi.Support.Workers.Reconcile' AND args->>'delivery_id' = $1
+               """,
+               [id]
+             )
+
+    count
+  end
+
+  defp with_inbound_read_failure(support, read, operation) do
+    Agent.update(support.fake, &Map.put(&1, read, {:error, :unavailable}))
+
+    try do
+      operation.()
+    after
+      Agent.update(support.fake, &Map.delete(&1, read))
+    end
+  end
+
   @tag :final_wire
   test "a circuit opening at before_wire denies the authorized reply" do
     ctx = prepare(:revocation)
@@ -1039,6 +1206,24 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
     Task.await(task)
   end
 
+  defp dispatch_at(ctx, :after_claim, id, change) do
+    SupportDBCase.block_after_claim(ctx.support, self())
+    task = Task.async(fn -> Deliver.perform(job(id)) end)
+
+    try do
+      assert_receive {:delivery_claimed, worker}, 2_000
+
+      assert %{rows: [["sending", nil]]} =
+               SupportDBCase.delivery_rows(ctx.support, "state, dispatch_authorized_at")
+
+      change.()
+      send(worker, :resume_delivery_claim)
+      Task.await(task)
+    after
+      Task.shutdown(task, :brutal_kill)
+    end
+  end
+
   defp dispatch_at(ctx, :before_wire, id, change) do
     parent = self()
     original = ChatwootAdapter.fixture()
@@ -1076,6 +1261,7 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
   end
 
   defp dispatch_at(_, :after_rank, id, _), do: Delivery.deliver(id)
+  defp dispatch_at(_, phase, _, change) when phase in [:pending, :unknown], do: change.()
 
   defp assert_newer_retained(nil), do: :ok
 

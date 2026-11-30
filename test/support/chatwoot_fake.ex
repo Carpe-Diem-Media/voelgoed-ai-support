@@ -60,13 +60,15 @@ defmodule VoelgoedAi.ChatwootFake do
         remote = remote(state, destination)
 
         response =
-          with {:ok, _} <- qualify(remote.observation, destination) do
-            {:ok,
-             %History{
-               destination: Map.get(state, :history_destination, destination),
-               messages: Enum.take(remote.history, -limit)
-             }}
-          end
+          Map.get_lazy(state, :history_result, fn ->
+            with {:ok, _} <- qualify(remote.observation, destination) do
+              {:ok,
+               %History{
+                 destination: Map.get(state, :history_destination, destination),
+                 messages: Enum.take(remote.history, -limit)
+               }}
+            end
+          end)
 
         {{response, barrier}, state}
       end)

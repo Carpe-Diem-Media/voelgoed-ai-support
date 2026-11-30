@@ -89,6 +89,13 @@ conversation. Evidenced replies use the same eligibility and content
 checks as retrieval, and the re-rendered bytes must match the authorized
 payload. A handoff status write uses its own handoff-pending guard.
 
+When a failed conversation observation or message history sends a qualified
+input to `triage/unavailable`, the same transaction fences the session's
+outstanding public replies. Pending replies and claims without a dispatch marker
+are cancelled. A marked sending reply becomes UNKNOWN and gets one
+reconciliation job. An existing UNKNOWN retains its evidence and job.
+If fencing fails, the receipt stays pending so the worker can retry.
+
 The transaction has a 250 ms total budget and zero pool checkout retries.
 It ends before HTTP. A proven-unissued matching claim is cancelled on
 denial. A pending receipt and its job remain available for processing.

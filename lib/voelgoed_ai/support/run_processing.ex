@@ -114,10 +114,21 @@ defmodule VoelgoedAi.Support.RunProcessing do
             end
 
           _ ->
-            disposition(event, session, :triage, :unavailable, now)
+            triage_read_failure(event, session, now)
         end
     end
   end
+
+  defp triage_read_failure(%{kind: :input} = event, session, now) do
+    # A triaged receipt no longer blocks the last wire check as pending input.
+    # Fence the qualified session's public replies before removing that guard.
+    with :ok <- Ownership.fence_public_replies(session, now) do
+      disposition(event, session, :triage, :unavailable, now)
+    end
+  end
+
+  defp triage_read_failure(event, session, now),
+    do: disposition(event, session, :triage, :unavailable, now)
 
   # The receipt's GET may have exhausted its budget. Use the last qualified
   # local state to stage the route. Delivery gets a separate budget and GET.

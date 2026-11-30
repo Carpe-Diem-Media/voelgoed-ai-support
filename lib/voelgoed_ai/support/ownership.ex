@@ -447,15 +447,22 @@ defmodule VoelgoedAi.Support.Ownership do
   @doc false
   def in_transaction(fun), do: Repo.transact(fun)
 
+  @doc false
+  def fence_public_replies(session, now),
+    do: fence_deliveries(session, now, :late_input, %{purpose: :public_reply})
+
   defp fence(session, now, reason) do
     with {:ok, run} <- active_run(session, lock: true),
-         :ok <- cancel_run(run, now, reason),
-         {:ok, rows} <-
-           store_read(
-             OutboundDelivery,
-             :for_session,
-             %{},
-             %{session_id: session.id, state: %{in: [:pending, :sending]}},
+         :ok <- cancel_run(run, now, reason) do
+      fence_deliveries(session, now, reason, %{})
+    end
+  end
+
+  defp fence_deliveries(session, now, reason, filter) do
+    where = Map.merge(filter, %{session_id: session.id, state: %{in: [:pending, :sending]}})
+
+    with {:ok, rows} <-
+           store_read(OutboundDelivery, :for_session, %{}, where,
              lock: true,
              many: true,
              sort: [:id]
