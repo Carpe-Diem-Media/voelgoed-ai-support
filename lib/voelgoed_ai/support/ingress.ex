@@ -96,11 +96,7 @@ defmodule VoelgoedAi.Support.Ingress do
     do: store_update(event, :ignore, %{processed_at: ChatwootAdapter.now()})
 
   defp finish_receipt(%{kind: :oversize} = event, _context),
-    do:
-      store_update(event, :quarantine, %{
-        reason_code: :oversize,
-        processed_at: ChatwootAdapter.now()
-      })
+    do: quarantine(event, %{}, :oversize)
 
   defp finish_receipt(event, session) do
     attrs = if session, do: %{session_id: session.id}, else: %{}
@@ -124,17 +120,22 @@ defmodule VoelgoedAi.Support.Ingress do
              limit: 100
            ) do
       if length(receipts) + length(runs) >= 100 do
-        store_update(
-          event,
-          :quarantine,
-          Map.merge(attrs, %{
-            reason_code: :admission_limited,
-            processed_at: ChatwootAdapter.now()
-          })
-        )
+        quarantine(event, attrs, :admission_limited)
       else
         dispatch(event, attrs)
       end
+    end
+  end
+
+  defp quarantine(event, attrs, reason) do
+    now = ChatwootAdapter.now()
+
+    with :ok <- Ownership.fence_unincorporated_input(event, now) do
+      store_update(
+        event,
+        :quarantine,
+        Map.merge(attrs, %{reason_code: reason, processed_at: now})
+      )
     end
   end
 

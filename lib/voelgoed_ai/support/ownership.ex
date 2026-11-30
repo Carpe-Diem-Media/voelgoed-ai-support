@@ -151,7 +151,7 @@ defmodule VoelgoedAi.Support.Ownership do
   def pending_input?(session, except_id \\ nil) do
     where =
       session
-      |> Map.take([:installation_ref, :external_account_id, :external_inbox_id, :conversation_id])
+      |> Map.take([:contact_id | @conversation])
       |> Map.merge(%{kind: :input, state: :dispatched, disposition: :pending})
 
     where = if except_id, do: Map.put(where, :id, %{not_eq: except_id}), else: where
@@ -448,13 +448,36 @@ defmodule VoelgoedAi.Support.Ownership do
   def in_transaction(fun), do: Repo.transact(fun)
 
   @doc false
-  def fence_public_replies(session, now),
-    do: fence_deliveries(session, now, :late_input, %{purpose: :public_reply})
+  def fence_unincorporated_input(%{kind: kind} = event, now) when kind in [:input, :oversize] do
+    with {:ok, session} <- lock_latest(event) do
+      fence_unincorporated_input(event, session, now)
+    end
+  end
 
-  defp fence(session, now, reason) do
+  def fence_unincorporated_input(_, _), do: :ok
+
+  @doc false
+  def fence_unincorporated_input(
+        %{kind: kind, contact_id: contact} = event,
+        %{contact_id: contact} = session,
+        now
+      )
+      when kind in [:input, :oversize] do
+    if Map.take(event, @conversation) == Map.take(session, @conversation) do
+      fence_work(session, now, :late_input, %{purpose: :public_reply})
+    else
+      :ok
+    end
+  end
+
+  def fence_unincorporated_input(_, _, _), do: :ok
+
+  defp fence(session, now, reason), do: fence_work(session, now, reason, %{})
+
+  defp fence_work(session, now, reason, filter) do
     with {:ok, run} <- active_run(session, lock: true),
          :ok <- cancel_run(run, now, reason) do
-      fence_deliveries(session, now, reason, %{})
+      fence_deliveries(session, now, reason, filter)
     end
   end
 

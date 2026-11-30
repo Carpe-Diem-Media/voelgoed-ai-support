@@ -89,14 +89,23 @@ conversation. Evidenced replies use the same eligibility and content
 checks as retrieval, and the re-rendered bytes must match the authorized
 payload. A handoff status write uses its own handoff-pending guard.
 
-When a failed conversation observation or message history sends a qualified
-input to `triage/unavailable`, the same transaction fences the session's
-outstanding public replies. Pending replies and claims without a dispatch marker
-are cancelled. A marked sending reply becomes UNKNOWN and gets one
-reconciliation job. An existing UNKNOWN retains its evidence and job.
-If fencing fails, the receipt stays pending so the worker can retry.
+Before a qualified customer receipt leaves pending, it must join the current
+batch, fence the older work, or have evidence that it cannot invalidate that work.
+Accepted input joins the batch with its coverage and job in one commit.
+Triaged or ignored input for the bound contact cancels any active run and
+fences outstanding public replies in the same transaction. This includes
+missing history, failed reads and admission denials. Ingress applies the
+same fence before quarantining qualified oversized input or backlog overflow.
+A different contact or an event classified outside customer input cannot
+fence the current reply through this rule. Handoff status stays under its
+separate authorization.
 
-The transaction has a 250 ms total budget and zero pool checkout retries.
+Pending replies and sending claims without a dispatch marker are cancelled.
+A marked send becomes UNKNOWN and gets one reconciliation job. Existing
+UNKNOWN retains its evidence and job. If fencing fails, the receipt stays
+pending for worker retry, or its ingress transaction rolls back before acknowledgement.
+
+The final wire check has a 250 ms total budget and zero pool checkout retries.
 It ends before HTTP. A proven-unissued matching claim is cancelled on
 denial. A pending receipt and its job remain available for processing.
 Existing UNKNOWN still requires conservative recovery. A revocation can

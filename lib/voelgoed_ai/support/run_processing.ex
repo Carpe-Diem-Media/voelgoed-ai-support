@@ -114,21 +114,10 @@ defmodule VoelgoedAi.Support.RunProcessing do
             end
 
           _ ->
-            triage_read_failure(event, session, now)
+            disposition(event, session, :triage, :unavailable, now)
         end
     end
   end
-
-  defp triage_read_failure(%{kind: :input} = event, session, now) do
-    # A triaged receipt no longer blocks the last wire check as pending input.
-    # Fence the qualified session's public replies before removing that guard.
-    with :ok <- Ownership.fence_public_replies(session, now) do
-      disposition(event, session, :triage, :unavailable, now)
-    end
-  end
-
-  defp triage_read_failure(event, session, now),
-    do: disposition(event, session, :triage, :unavailable, now)
 
   # The receipt's GET may have exhausted its budget. Use the last qualified
   # local state to stage the route. Delivery gets a separate budget and GET.
@@ -197,7 +186,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
 
     defp before_shadow_admission(config, session, input, now, history, proof) do
       with {:ok, session} <- mark_activity(session, input.event, now, history, proof),
-           :ok <- admit_slot(input.delivery, now),
+           :ok <- admit_slot(input.delivery),
            {:ok, request} <- pending_human_request(input.event, now, history, proof.texts),
            :ok <- route_explicit_request(config, session, input, now, request),
            :ok <- record_standalone_misuse(config, session, input, now, history, proof) do
@@ -329,7 +318,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
     %{event: event, batch: batch, delivery: delivery, deadline: deadline, position: position} =
       input
 
-    with :ok <- admit_slot(delivery, now),
+    with :ok <- admit_slot(delivery),
          {:ok, revision} <- Configuration.current_revision(config.assistant),
          :ok <- MisuseProtection.allowed(config, session, now),
          :ok <- authorize_capacity(batch),
@@ -396,21 +385,13 @@ defmodule VoelgoedAi.Support.RunProcessing do
     end
   end
 
-  defp admit_slot(%{state: :unknown}, _now), do: {:error, :awaiting_operator}
+  defp admit_slot(%{state: :unknown}), do: {:error, :awaiting_operator}
 
-  defp admit_slot(
-         %{purpose: :public_reply, state: :sending, dispatch_authorized_at: %DateTime{}} =
-           delivery,
-         now
-       ) do
-    # Once triaged, the new receipt no longer blocks the wire check as pending input.
-    # Fence the old claim in the same transaction and preserve possible remote effects.
-    with {:ok, _} <- Delivery.fence(delivery, now, :late_input),
-         do: {:error, :awaiting_operator}
-  end
+  defp admit_slot(%{state: :sending, dispatch_authorized_at: %DateTime{}}),
+    do: {:error, :awaiting_operator}
 
-  defp admit_slot(%{purpose: :handoff_status}, _now), do: {:error, :awaiting_operator}
-  defp admit_slot(_, _now), do: :ok
+  defp admit_slot(%{purpose: :handoff_status}), do: {:error, :awaiting_operator}
+  defp admit_slot(_), do: :ok
 
   defp authorize_capacity(nil) do
     with {:ok, rows} <-
@@ -591,7 +572,8 @@ defmodule VoelgoedAi.Support.RunProcessing do
   end
 
   defp disposition(event, session, disposition, reason, now) do
-    with {:ok, row} <-
+    with :ok <- fence_unincorporated_disposition(event, session, disposition, now),
+         {:ok, row} <-
            store_update(event, :record_disposition, %{
              session_id: session.id,
              disposition: disposition,
@@ -601,6 +583,14 @@ defmodule VoelgoedAi.Support.RunProcessing do
       audit_deadline(row)
     end
   end
+
+  # Covered input has already joined the current batch under these same locks.
+  # Any other disposition of a qualified input must keep the older work fenced.
+  defp fence_unincorporated_disposition(event, session, disposition, now)
+       when disposition in [:triage, :ignored],
+       do: Ownership.fence_unincorporated_input(event, session, now)
+
+  defp fence_unincorporated_disposition(_, _, _, _), do: :ok
 
   @doc "Claim the current batch and complete its fixed or shadow workflow."
   def process_run(id), do: VoelgoedAi.Support.JobAction.invoke(SupportRun, :process_run, id)

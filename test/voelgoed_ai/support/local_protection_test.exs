@@ -154,6 +154,30 @@ defmodule VoelgoedAi.Support.LocalProtectionTest do
     assert_local_handoff(human)
   end
 
+  @tag :input_disposition_fence
+  test "ignored input during cooldown fences the old batch for this conversation" do
+    ctx = SupportDBCase.setup(shadow: :en)
+    assert {_, "accepted"} = receipt(ctx, "Hello")
+    queued = run_id(ctx)
+
+    for offset <- 1..3 do
+      assert {_, "verified_misuse"} = receipt(add_remote_conversation(ctx, offset), @misuse)
+    end
+
+    assert {id, "ai_cooldown"} = receipt(next(ctx, 4), "Where is the magazine?")
+    assert :ok = RunProcessing.process_event(id)
+
+    assert %{rows: [["cancelled", "late_input"]]} =
+             SQL.query!(Repo, "SELECT state, reason_code FROM support_runs WHERE id = $1", [
+               uuid(queued)
+             ])
+
+    SupportDBCase.advance_clock(ctx, 2)
+    assert :ok = ProcessRun.perform(job(%{"run_id" => queued}))
+    assert %{rows: []} = SupportDBCase.delivery_rows(ctx, "id")
+    assert [] = SupportDBCase.writes(ctx)
+  end
+
   test "the rolling hour expires old strikes and a new cooldown requires three new strikes" do
     ctx = SupportDBCase.setup(shadow: :en)
     assert {_, "verified_misuse"} = receipt(ctx, @misuse)
