@@ -100,10 +100,12 @@ A different contact or an event classified outside customer input cannot
 fence the current reply through this rule. Handoff status stays under its
 separate authorization.
 
-Pending replies and sending claims without a dispatch marker are cancelled.
-A marked send becomes UNKNOWN and gets one reconciliation job. Existing
-UNKNOWN retains its evidence and job. If fencing fails, the receipt stays
-pending for worker retry, or its ingress transaction rolls back before acknowledgement.
+Pending replies within deadline and sending claims without a dispatch marker
+are cancelled. An expired pending reply already lacks send authority, so it
+retains deadline recovery. A marked send becomes UNKNOWN and gets one
+reconciliation job. Existing UNKNOWN retains its evidence and job. If fencing
+fails, the receipt stays pending for worker retry, or its ingress transaction
+rolls back before acknowledgement.
 
 The final wire check has a 250 ms total budget and zero pool checkout retries.
 It ends before HTTP. A proven-unissued matching claim is cancelled on

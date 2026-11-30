@@ -508,6 +508,37 @@ defmodule VoelgoedAi.Support.WorkflowTest do
     assert_overdue_without_handoff(ctx, receipt)
   end
 
+  @tag :input_disposition_fence
+  test "an overdue receipt without a handoff still fences an unexpired reply", ctx do
+    reply = SupportDBCase.prepare_reply(ctx)
+    now = VoelgoedAi.Support.ChatwootAdapter.now()
+
+    assert {:ok, receipt} =
+             Ingress.accept(%{
+               ctx.event
+               | message_id: ctx.event.message_id + 1,
+                 received_at: DateTime.add(now, -44)
+             })
+
+    Agent.update(ctx.fake, &Map.put(&1, :conversation_result, {:error, :scope_denied}))
+    SupportDBCase.block_next_conversation(ctx, self())
+    task = Task.async(fn -> RunProcessing.process_event(receipt) end)
+    assert_receive {:chatwoot_read, worker}, 1_000
+    SupportDBCase.advance_clock(ctx, 1)
+    send(worker, :resume_chatwoot_read)
+    assert :ok = Task.await(task)
+    Agent.update(ctx.fake, &Map.delete(&1, :conversation_result))
+
+    assert [["support_worker", "inbound_event", "missed_deadline", "deadline"]] =
+             SupportDBCase.audit_rows(:event_target_id, receipt)
+
+    assert %{rows: [["public_reply", "cancelled", "late_input"]]} =
+             SupportDBCase.delivery_rows(ctx, "purpose, state, reason_code")
+
+    assert :ok = Delivery.deliver(reply)
+    assert [] = SupportDBCase.writes(ctx)
+  end
+
   defp assert_overdue_without_handoff(ctx, receipt) do
     assert [["support_worker", "inbound_event", "missed_deadline", "deadline"]] =
              SupportDBCase.audit_rows(:event_target_id, receipt)

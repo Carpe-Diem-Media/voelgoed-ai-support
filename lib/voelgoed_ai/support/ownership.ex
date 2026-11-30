@@ -464,7 +464,12 @@ defmodule VoelgoedAi.Support.Ownership do
       )
       when kind in [:input, :oversize] do
     if Map.take(event, @conversation) == Map.take(session, @conversation) do
-      fence_work(session, now, :late_input, %{purpose: :public_reply})
+      # An expired pending reply has already lost permission to send. Leave it
+      # to deadline recovery, while still settling ambiguity on sending claims.
+      fence_work(session, now, :late_input, %{
+        purpose: :public_reply,
+        or: [%{state: :sending}, %{deadline_at: %{greater_than: now}}]
+      })
     else
       :ok
     end
