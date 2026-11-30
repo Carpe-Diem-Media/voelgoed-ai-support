@@ -457,6 +457,50 @@ defmodule VoelgoedAi.Support.ShadowWorkflowTest do
     assert_no_writes(ctx)
   end
 
+  test "late trusted usage settles an UNKNOWN attempt after signed human takeover" do
+    ctx = setup_faq(:en, "grounded")
+    id = queue(ctx, question(:en))
+
+    configure(ctx,
+      generation: fn req ->
+        assert %{rows: [[attempt_id, deadline]]} =
+                 SQL.query!(
+                   Repo,
+                   """
+                   SELECT id::text, deadline_at FROM inference_runs
+                   WHERE support_run_id = $1 AND purpose = 'generate'
+                   """,
+                   [uuid(id)]
+                 )
+
+        assert SupportDBCase.signed_request(ctx.support, fn payload ->
+                 Map.merge(payload, %{
+                   "id" => ctx.support.event.message_id + 1,
+                   "message_type" => "outgoing",
+                   "sender" => %{"type" => "user", "id" => 82}
+                 })
+               end).status == 204
+
+        assert {:cancelled, :human_takeover, []} = outcome(run(id))
+
+        now = DateTime.from_naive!(deadline, "Etc/UTC")
+        Agent.update(ctx.support.fake, &%{&1 | now: now})
+        assert :ok = Generation.recover(attempt_id)
+        assert_usage(id, 1, 1, :unknown)
+        response(req, ctx)
+      end
+    )
+
+    assert :ok = perform(id)
+    assert {:cancelled, :human_takeover, []} = outcome(run(id))
+    assert_usage(id, 1, 1, :grounded)
+    assert :ok = Sweep.perform(job("run_id", id))
+    assert :ok = perform(id)
+    assert_usage(id, 1, 1, :grounded)
+    assert %{rows: []} = SupportDBCase.delivery_rows(ctx.support, "id")
+    assert_no_writes(ctx)
+  end
+
   test "global stop fences an in-flight proposal while its trusted usage settles once" do
     ctx = setup_faq(:en, "grounded")
     id = queue(ctx, question(:en))
