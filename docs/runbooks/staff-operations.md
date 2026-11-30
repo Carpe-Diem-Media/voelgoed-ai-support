@@ -45,10 +45,18 @@ rules. VGAS-28 supplies the purge and replay rules.
 - An assisted draft appears only after an operator requests review. The
   application rechecks the qualified session and context, current
   ownership and configuration epochs, the original deadline, and all
-  public evidence before revealing the draft. A shadow result, edited
-  context, revoked evidence, held or purged text, or expired run makes the
-  draft unavailable. The page clears a displayed draft on refresh,
-  navigation or expiry. Staff review and send through Chatwoot.
+  public evidence before revealing the draft. Both the queue detail and the
+  final locked review check signed receipts for the same installation,
+  account, inbox, conversation and contact. Pending input and input
+  registered after the draft's latest covered receipt make it unavailable,
+  including after triage, quarantine or coverage by a later batch. An
+  incomplete Chatwoot history cannot restore review authority. The run and
+  its retention history stay intact. A new draft can become eligible after
+  it covers current input and passes the same checks.
+- A shadow result, edited context, revoked evidence, held or purged text,
+  or expired run makes the draft unavailable. The page clears a displayed
+  draft on refresh, navigation, another review or expiry. Staff review
+  and send through Chatwoot.
 
 Qualified inboxes and calls use TEST fixtures. The packaged release keeps
 their admission disabled. There is no verified Chatwoot web URL in the

@@ -247,19 +247,54 @@ defmodule VoelgoedAi.Support.Operations do
     defp draft_id([[id]]), do: id
     defp draft_id(_), do: nil
 
+    @doc false
+    def current_draft?(session_id, run_id) do
+      case Ecto.UUID.dump(session_id) do
+        {:ok, id} -> match?([[^run_id]], current_draft(id))
+        :error -> false
+      end
+    end
+
+    # Use local registration order and the draft’s current input coverage.
+    # A quarantined receipt can qualify for the same destination without a session link.
     defp current_draft(id) do
       rows(
         """
-        SELECT (SELECT r.id::text FROM support_runs r JOIN support_sessions s ON s.id = r.session_id
-          JOIN inbox_bindings b ON b.id = s.binding_id JOIN assistants a ON a.id = b.assistant_id
-          CROSS JOIN automation_controls c
-          WHERE r.session_id = $1 AND r.assisted_draft AND r.state = 'completed'
-            AND r.retention_state IS DISTINCT FROM 'purged' AND r.retention_state IS DISTINCT FROM 'held'
-            AND s.state = 'bot_active' AND NOT s.human_inhibit AND b.operating_mode = 'assisted'
-            AND c.status = 'enabled' AND NOT c.emergency_latched
-            AND r.ownership_epoch = s.ownership_epoch AND r.control_epoch = c.security_epoch
-            AND r.binding_epoch = b.security_epoch AND r.assistant_epoch = a.security_epoch
-            AND r.deadline_at > $2 ORDER BY r.finished_at DESC, r.id DESC LIMIT 1)
+        SELECT r.id::text
+        FROM support_runs r JOIN support_sessions s ON s.id = r.session_id
+        JOIN inbox_bindings b ON b.id = s.binding_id JOIN assistants a ON a.id = b.assistant_id
+        CROSS JOIN automation_controls c
+        JOIN LATERAL (
+          SELECT e.inserted_at, e.id
+          FROM run_inputs i JOIN inbound_events e ON e.id = i.event_id
+          WHERE i.run_id = r.id AND i.current AND e.session_id = s.id
+            AND e.contact_id = s.contact_id AND e.kind = 'input'
+            AND e.state = 'dispatched' AND e.disposition = 'covered'
+          ORDER BY e.inserted_at DESC, e.id DESC LIMIT 1
+        ) covered ON TRUE
+        WHERE r.session_id = $1 AND r.assisted_draft AND r.state = 'completed'
+          AND r.decision = 'no_send'
+          AND r.retention_state IS DISTINCT FROM 'purged' AND r.retention_state IS DISTINCT FROM 'held'
+          AND s.state = 'bot_active' AND NOT s.human_inhibit AND b.operating_mode = 'assisted'
+          AND b.status = 'enabled' AND a.status = 'active' AND a.audience = 'public'
+          AND c.status = 'enabled' AND c.mode = 'shadow_test' AND NOT c.emergency_latched
+          AND r.ownership_epoch = s.ownership_epoch AND r.control_epoch = c.security_epoch
+          AND r.binding_epoch = b.security_epoch AND r.assistant_epoch = a.security_epoch
+          AND r.deadline_at > $2
+          AND NOT EXISTS (
+            SELECT 1 FROM inbound_events newer
+            WHERE newer.installation_ref = s.installation_ref
+              AND newer.external_account_id = s.external_account_id
+              AND newer.external_inbox_id = s.external_inbox_id
+              AND newer.conversation_id = s.conversation_id
+              AND newer.contact_id = s.contact_id
+              AND newer.kind IN ('input', 'oversize')
+              AND (
+                (newer.state = 'dispatched' AND newer.disposition = 'pending')
+                OR (newer.inserted_at, newer.id) > (covered.inserted_at, covered.id)
+              )
+          )
+        ORDER BY r.finished_at DESC, r.id DESC LIMIT 1
         """,
         [id, ChatwootAdapter.now()]
       )

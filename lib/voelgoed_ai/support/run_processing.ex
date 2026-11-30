@@ -921,7 +921,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
     alias VoelgoedAi.Accounts.StaffAccess
     alias VoelgoedAi.Knowledge.{GapReview, Retrieval}
     alias VoelgoedAi.Knowledge.Retrieval.Reference
-    alias VoelgoedAi.Support.{DecisionTemplates, EvidenceReply, SupportDecision}
+    alias VoelgoedAi.Support.{DecisionTemplates, EvidenceReply, Operations, SupportDecision}
 
     @doc false
     def claim_evidence_fixture(id) do
@@ -993,7 +993,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
                true <- session.state == :bot_active and not session.human_inhibit,
                true <- Ownership.current?(config, session, run),
                true <- DateTime.before?(now, run.deadline_at),
-               {:ok, false} <- Ownership.pending_input?(session),
+               true <- Operations.current_draft?(session.id, run.id),
                {:ok, receipts} <- covered_receipts(session, run) do
             case operation.(config, session, run, receipts) do
               {:ok, _} = result -> result
