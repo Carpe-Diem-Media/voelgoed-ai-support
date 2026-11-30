@@ -679,6 +679,15 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
 
   for read <- [:conversation_result, :history_result],
       phase <- [:pending, :after_claim, :before_wire, :unknown] do
+    expected_state =
+      case phase do
+        :unknown -> ["unknown", nil, "ambiguous_write"]
+        :before_wire -> ["unknown", nil, "late_input"]
+        _ -> ["cancelled", "late_input", nil]
+      end
+
+    expected_jobs = if phase in [:before_wire, :unknown], do: 1, else: 0
+
     @tag :inbound_read_failure
     test "#{read} failure fences a public reply at #{phase} when the newer input is triaged" do
       ctx = prepare(:revocation)
@@ -688,11 +697,7 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
         phase = unquote(phase)
         support = ctx.support
 
-        if phase == :unknown do
-          SupportDBCase.write_mode(support, :timeout)
-          assert :ok = Deliver.perform(job(delivery.id))
-        end
-
+        prepare_read_failure_phase(support, phase, delivery.id)
         prior_writes = SupportDBCase.writes(support)
 
         assert :ok =
@@ -716,17 +721,8 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
         assert %{rows: [state]} =
                  SupportDBCase.delivery_rows(support, "state, reason_code, uncertainty_reason")
 
-        expected_state =
-          case phase do
-            :unknown -> ["unknown", nil, "ambiguous_write"]
-            :before_wire -> ["unknown", nil, "late_input"]
-            _ -> ["cancelled", "late_input", nil]
-          end
-
-        assert state == expected_state
-
-        expected_jobs = if phase in [:before_wire, :unknown], do: 1, else: 0
-        assert reconciliation_jobs(delivery.id) == expected_jobs
+        assert state == unquote(expected_state)
+        assert reconciliation_jobs(delivery.id) == unquote(expected_jobs)
       end)
     end
   end
@@ -799,6 +795,13 @@ defmodule VoelgoedAi.Support.DecisionEvidenceTest do
       assert text == target.answer
     end)
   end
+
+  defp prepare_read_failure_phase(support, :unknown, id) do
+    SupportDBCase.write_mode(support, :timeout)
+    assert :ok = Deliver.perform(job(id))
+  end
+
+  defp prepare_read_failure_phase(_, _, _), do: :ok
 
   defp newer_receipt_job(support) do
     message_id = support.event.message_id + 1
