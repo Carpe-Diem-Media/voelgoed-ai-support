@@ -17,21 +17,41 @@ defmodule VoelgoedAi.Support.ShadowSmokeTransport do
       )
       |> maybe_set_endpoint(endpoint)
 
-    send(owner, {ref, {:finch_options, safe_options(request)}})
+    send(owner, {ref, :finch_options, safe_options(request)})
 
     try do
       result = Req.Finch.run(request)
-      send(owner, {ref, transport_result(result)})
+      send(owner, {ref, :transport_result, transport_result(result)})
       result
     rescue
       exception ->
-        send(owner, {ref, {:adapter_exception, exception.__struct__, safe_reason(exception)}})
+        send(
+          owner,
+          {ref, :transport_result,
+           {:adapter_exception, exception.__struct__, safe_reason(exception)}}
+        )
+
         reraise exception, __STACKTRACE__
     end
   end
 
+  def collect(ref) do
+    %{
+      finch_options: receive_evidence(ref, :finch_options),
+      transport_result: receive_evidence(ref, :transport_result)
+    }
+  end
+
   defp maybe_set_endpoint(request, nil), do: request
   defp maybe_set_endpoint(request, endpoint), do: Req.merge(request, url: endpoint)
+
+  defp receive_evidence(ref, tag) do
+    receive do
+      {^ref, ^tag, evidence} -> evidence
+    after
+      0 -> :not_captured
+    end
+  end
 
   defp safe_options(request) do
     finch = request.options[:finch] || []

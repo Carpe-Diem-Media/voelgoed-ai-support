@@ -66,12 +66,7 @@ defmodule VoelgoedAi.Support.ShadowSmokeTest do
   end
 
   defp emit_smoke_diagnostics(id, transport_ref) do
-    transport =
-      receive do
-        {^transport_ref, result} -> result
-      after
-        0 -> :not_captured
-      end
+    diagnostics = VoelgoedAi.Support.ShadowSmokeTransport.collect(transport_ref)
 
     usage =
       try do
@@ -92,6 +87,9 @@ defmodule VoelgoedAi.Support.ShadowSmokeTest do
         _ -> :unavailable
       end
 
-    IO.puts("Smoke diagnostic transport=#{inspect(transport)} usage=#{inspect(usage)}")
+    IO.puts(
+      "Smoke diagnostic options=#{inspect(diagnostics.finch_options)} " <>
+        "transport=#{inspect(diagnostics.transport_result)} usage=#{inspect(usage)}"
+    )
   end
 end
