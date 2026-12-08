@@ -14,6 +14,8 @@ governs the VGAS-001 authentication pins and route conditions.
 [Amendment A-012](spec/VGAS_SPEC_v1.0.0.md#amendment-a-012--security-qualification-of-authentication-pins-and-coordinated-corrective-pr)
 supersedes the specified pins and authorizes the coordinated VGAS-31/32/33
 corrective PR without changing the live acceptance gates.
+[Amendment A-013](spec/VGAS_SPEC_v1.0.0.md#amendment-a-013--december-security-pin-refresh)
+updates the Ash and AshAuthentication security pins; all gates remain in force.
 
 | Slice | Goal | Scope/exit evidence | Dependencies |
 |---|---|---|---|

@@ -4,6 +4,28 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-013 — December security pin refresh
+
+Accepted by the owner on 2026-12-08 within VGAS-31 and the coordinated
+VGAS-31/32/33 corrective PR (A-012). The owner expressly permits the
+current compatible release candidate for this security upgrade.
+
+- Replace the A-012 AshAuthentication pin `5.0.0-rc.19` with
+  `5.0.0-rc.21` (CVE-2026-142372 and CVE-2026-140445 fixes);
+  retain Assent `0.4.0` and AshAuthenticationPhoenix `3.0.0-rc.12`.
+  Pin Ash `3.40.0` for CVE-2026-141127. Preserve all other
+  approved dependency pins and A-011/A-012 conditions.
+- The separate resolver run verified exactly these two lock changes
+  and a clean fresh audit; the previous local full-suite pass applies
+  only to the previous lock. The complete mandatory Application CI
+  gate and independent exact-head review remain required before merge.
+- This is not a general change to the stable-first rule. Keep staff
+  authentication off by default and retain the stable-chain recheck
+  before VGAS-9 live testing and production. No deployment, paid
+  inference, real data processing or production activation is authorized.
+
+[Owner approval and resolution evidence](https://app.plane.so/symphony-development/browse/VGAS-31#comment-1409cdb0-9133-47cb-b28c-9d9df11d70c4).
+
 ## Amendment A-012 — Security qualification of authentication pins and coordinated corrective PR
 
 Accepted by the owner on 2026-12-08 as a narrow G036 amendment to A-011
