@@ -1,0 +1,49 @@
+name: VGAS-31 isolated lock resolution
+on:
+  push:
+    branches: [qualification/vgas-31-20261208-lock]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - name: Resolve exactly two security packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          git show HEAD:mix.lock > /tmp/vgas-pr35-before.lock
+          mix deps.unlock ash ash_authentication
+          mix deps.get
+          mix deps.get --check-locked
+          mix deps.unlock --check-unused
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          def entries(path):
+              return dict((re.match(r'^  "([^"]+)":', line).group(1), line)
+                          for line in Path(path).read_text().splitlines()
+                          if re.match(r'^  "([^"]+)":', line))
+          a = entries('/tmp/vgas-pr35-before.lock')
+          b = entries('mix.lock')
+          changed = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+          print('VGAS_LOCK_CHANGED:', sorted(changed))
+          assert changed == {'ash', 'ash_authentication'}, 'Unexpected dependency drift'
+          assert '"3.40.0"' in b['ash']
+          assert '"5.0.0-rc.21"' in b['ash_authentication']
+          print('VGAS_LOCK_ENTRY:', b['ash'])
+          print('VGAS_LOCK_ENTRY:', b['ash_authentication'])
+          PY
+          sha256sum mix.lock
+      - name: Fresh security audit
+        run: mix hex.audit
