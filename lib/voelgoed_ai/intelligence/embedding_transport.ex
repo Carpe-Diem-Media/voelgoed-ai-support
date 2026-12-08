@@ -38,8 +38,11 @@ defmodule VoelgoedAi.Intelligence.EmbeddingTransport do
             retry: false,
             max_retries: 0,
             receive_timeout: timeout,
-            finch: [pool_timeout: timeout],
-            connect_options: [timeout: timeout, protocols: [:http1]]
+            finch: [
+              pool_timeout: timeout,
+              protocols: [:http1],
+              conn_opts: [transport_opts: [timeout: timeout]]
+            ]
           ]
         )
       rescue

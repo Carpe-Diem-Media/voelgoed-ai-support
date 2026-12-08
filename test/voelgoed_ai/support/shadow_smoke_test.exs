@@ -22,6 +22,8 @@ defmodule VoelgoedAi.Support.ShadowSmokeTest do
            "the separate owner-approved smoke key must be injected by the authorized runner"
 
     latch = :atomics.new(1, [])
+    owner = self()
+    transport_ref = make_ref()
     ctx = setup_faq(:en, "grounded")
     id = queue(ctx, question(:en))
 
@@ -32,32 +34,62 @@ defmodule VoelgoedAi.Support.ShadowSmokeTest do
         :ok = :atomics.compare_exchange(latch, 1, 0, 1)
         committed_before_wire(id, "generate")
 
-        timeout = min(15_000, request.options.receive_timeout)
-
-        request
-        |> Req.Request.put_header("authorization", "Bearer " <> fixture_key)
-        |> Req.merge(
-          receive_timeout: timeout,
-          finch: [pool_timeout: timeout],
-          connect_options: [timeout: timeout, protocols: [:http1]]
+        VoelgoedAi.Support.ShadowSmokeTransport.run(
+          request,
+          fixture_key,
+          nil,
+          owner,
+          transport_ref
         )
-        |> Req.Finch.run()
       end
     )
 
-    assert :ok = perform(id)
-    assert Agent.get(ctx.hits, & &1) == %{embedding: 1, generation: 1}
-    assert :atomics.get(latch, 1) == 1
-    assert_no_writes(ctx)
+    try do
+      assert :ok = perform(id)
+      assert Agent.get(ctx.hits, & &1) == %{embedding: 1, generation: 1}
+      assert :atomics.get(latch, 1) == 1
+      assert_no_writes(ctx)
 
-    assert [
-             ["query_embedding", "succeeded", _, _, "settled", _, _],
-             ["generate", "succeeded", input, output, "settled", charge, @cap_nano_usd]
-           ] = attempts(id)
+      assert [
+               ["query_embedding", "succeeded", _, _, "settled", _, _],
+               ["generate", "succeeded", input, output, "settled", charge, @cap_nano_usd]
+             ] = attempts(id)
 
-    assert output <= 500
-    assert charge <= @cap_nano_usd
+      assert output <= 500
+      assert charge <= @cap_nano_usd
 
-    IO.puts("Smoke trusted usage input=#{input} output=#{output} charge_nano_usd=#{charge}")
+      IO.puts("Smoke trusted usage input=#{input} output=#{output} charge_nano_usd=#{charge}")
+    after
+      # ExUnit runs this before fixture on_exit cleanup removes the durable evidence.
+      emit_smoke_diagnostics(id, transport_ref)
+    end
+  end
+
+  defp emit_smoke_diagnostics(id, transport_ref) do
+    diagnostics = VoelgoedAi.Support.ShadowSmokeTransport.collect(transport_ref)
+
+    usage =
+      try do
+        case Enum.find(attempts(id), fn [purpose | _] -> purpose == "generate" end) do
+          ["generate", state, input, output, reservation, _charge, _reserved] ->
+            %{
+              attempt_state: state,
+              reservation_state: reservation,
+              input_tokens_present: is_integer(input),
+              output_tokens_present: is_integer(output),
+              trusted_usage: is_integer(input) and is_integer(output)
+            }
+
+          nil ->
+            :no_generation_evidence
+        end
+      rescue
+        _ -> :unavailable
+      end
+
+    IO.puts(
+      "Smoke diagnostic options=#{inspect(diagnostics.finch_options)} " <>
+        "transport=#{inspect(diagnostics.transport_result)} usage=#{inspect(usage)}"
+    )
   end
 end
