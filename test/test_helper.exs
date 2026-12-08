@@ -1,3 +1,7 @@
+# Load the packaged model catalogue before bounded inference tests.
+# Lazy first-use initialization can exhaust the transport deadline before dispatch.
+{:ok, _snapshot} = LLMDB.load()
+
 # Shared DevCore may lack pgvector. CI requires the vector probe in
 # every shard and migration lane. Only the predecessor lane installs upgrade data.
 exclude =

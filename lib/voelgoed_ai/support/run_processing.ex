@@ -663,6 +663,23 @@ defmodule VoelgoedAi.Support.RunProcessing do
       end
     end
 
+    @doc false
+    def with_post_retrieval_fixture(callback, operation)
+        when is_function(callback, 1) and is_function(operation, 0) do
+      key = {__MODULE__, :post_retrieval_fixture}
+      previous = Process.put(key, callback)
+
+      try do
+        operation.()
+      after
+        if previous do
+          Process.put(key, previous)
+        else
+          Process.delete(key)
+        end
+      end
+    end
+
     defp shadow_query(%{current: [%{text: first} | rest], prior: prior}) do
       query = String.trim(first)
       # A regroup may repeat the same question. Different current messages
@@ -702,6 +719,10 @@ defmodule VoelgoedAi.Support.RunProcessing do
         ArticleRevision
         |> Ash.ActionInput.for_action(:search_published, %{query: query}, actor: search)
         |> Ash.run_action()
+
+      # TEST-only synchronization after retrieval has returned. Never pause
+      # a database transaction or consume a simulated Chatwoot read budget.
+      if callback = Process.get({__MODULE__, :post_retrieval_fixture}), do: callback.(found)
 
       observation = ChatwootAdapter.observe(session, run.lease_expires_at)
 

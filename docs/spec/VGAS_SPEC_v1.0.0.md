@@ -4,6 +4,39 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-012 — Security qualification of authentication pins and coordinated corrective PR
+
+Accepted by the owner on 2026-12-08 as a narrow G036 amendment to A-011
+and a scoped G034 exception for VGAS-31, VGAS-32 and VGAS-33.
+
+- Supersede only the A-011 authentication pins: AshAuthentication
+  `5.0.0-rc.19` and Assent `0.4.0`; retain
+  `ash_authentication_phoenix` `3.0.0-rc.12`.
+  The candidate addresses the Ash ecosystem security advisories and
+  the corresponding Assent adapter contract change. Admission to main
+  requires the fresh locked dependency audit and all required exact-head
+  Application CI and independent review gates.
+- Preserve A-011's staff-authentication default-off requirement, patched
+  stable-chain recheck before VGAS-9 live testing and before production,
+  and full authentication regression after any pin change.
+- Authorize one coordinated security qualification PR for VGAS-31
+  (security pins and adapter compatibility), VGAS-32 (TEST catalogue
+  preload), and VGAS-33 (TEST-only deterministic post-retrieval
+  synchronization). The vulnerable baseline may prevent separate
+  prerequisite PRs from passing the mandatory audit. This exception is
+  limited to these three linked corrections, not a general relaxation of
+  the scoped-PR rule.
+- The TEST corrections do not authorize a DEV/PROD inference entry point,
+  longer transport deadlines, weaker history or authorization guards,
+  or altered financial controls. Real inference readiness remains a
+  separate verification gate. Live Entra authentication, paid inference,
+  real customer data, deployment and production activation require
+  separate authorization.
+- Owner approval is recorded in [VGAS-31](https://app.plane.so/symphony-development/browse/VGAS-31#comment-f0a66f9a-8c20-46cd-9144-67d6bfd49140),
+  [VGAS-32](https://app.plane.so/symphony-development/browse/VGAS-32#comment-b5227189-2077-437e-93f7-d33bb730fe44)
+  and [VGAS-33](https://app.plane.so/symphony-development/browse/VGAS-33#comment-c110ed3e-3742-4925-8296-302df17a654d).
+  The owner-approved scope does not waive any merge or release gate.
+
 ## Amendment A-011 — VGAS-001 authentication release-candidate exception
 
 Accepted by the owner on 2026-11-25 as a narrow G036 exception.
