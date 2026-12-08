@@ -99,8 +99,11 @@ defmodule VoelgoedAi.Intelligence.GenerationTransport do
   defp timeouts(timeout) do
     [
       receive_timeout: timeout,
-      finch: [pool_timeout: timeout],
-      connect_options: [timeout: timeout, protocols: [:http1]]
+      finch: [
+        pool_timeout: timeout,
+        protocols: [:http1],
+        conn_opts: [transport_opts: [timeout: timeout]]
+      ]
     ]
   end
 
