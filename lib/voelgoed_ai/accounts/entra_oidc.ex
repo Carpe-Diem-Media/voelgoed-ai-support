@@ -47,7 +47,7 @@ defmodule VoelgoedAi.Accounts.EntraOIDC do
          true <-
            config[:base_url] == registration.issuer and
              config[:client_id] == registration.client_id do
-      {:ok, Keyword.put(config, :http_adapter, {EntraHTTPAdapter, registration})}
+      {:ok, Keyword.put(config, :http_adapter, {EntraHTTPAdapter, registration: registration})}
     else
       _ -> {:error, :invalid_registration}
     end

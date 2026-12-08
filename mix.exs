@@ -31,7 +31,7 @@ defmodule VoelgoedAi.MixProject do
   defp deps do
     [
       # 01 — Ash domain and persistence foundation
-      {:ash, "~> 3.38.1"},
+      {:ash, "== 3.40.0"},
       # Ash policy authorizers require a SAT solver at compile time and runtime.
       {:simple_sat, "== 0.1.4"},
       {:ash_postgres, "~> 2.15.2"},
@@ -39,9 +39,9 @@ defmodule VoelgoedAi.MixProject do
       {:ash_state_machine, "~> 0.3.1"},
 
       # 02 — Staff identity and authorization (Entra OIDC)
-      {:ash_authentication, "== 5.0.0-rc.18"},
+      {:ash_authentication, "== 5.0.0-rc.21"},
       {:ash_authentication_phoenix, "== 3.0.0-rc.12"},
-      {:assent, "== 0.3.2"},
+      {:assent, "== 0.4.0"},
 
       # 03 — AI and external integrations
       {:ash_ai, "~> 1.5.6"},

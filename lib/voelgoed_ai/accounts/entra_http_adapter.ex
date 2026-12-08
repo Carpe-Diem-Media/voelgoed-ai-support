@@ -10,7 +10,10 @@ defmodule VoelgoedAi.Accounts.EntraHTTPAdapter do
   @fixture_transport Application.compile_env(:voelgoed_ai, :entra_fixture_transport, nil)
 
   @impl true
-  def request(method, url, body, headers, registration) do
+  def request(method, url, body, headers,
+        registration: %{issuer: issuer, tenant_id: tenant} = registration
+      )
+      when is_binary(issuer) and is_binary(tenant) do
     endpoints = endpoints(registration)
 
     with {:ok, phase} <- permitted_request(method, url, endpoints),
@@ -24,6 +27,9 @@ defmodule VoelgoedAi.Accounts.EntraHTTPAdapter do
       _ -> {:error, :provider_response_denied}
     end
   end
+
+  # Invalid adapter options must never dispatch an HTTP request.
+  def request(_, _, _, _, _), do: {:error, :provider_response_denied}
 
   defp endpoints(%{issuer: issuer, tenant_id: tenant}) do
     origin = EntraConfig.origin()

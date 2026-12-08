@@ -77,6 +77,13 @@ defmodule VoelgoedAi.Accounts.EntraHTTPAdapterTest do
     }
   end
 
+  test "invalid adapter options fail closed", context do
+    for options <- [[], [registration: %{}], context.registration] do
+      assert {:error, :provider_response_denied} =
+               EntraHTTPAdapter.request(:get, context.url, nil, [], options)
+    end
+  end
+
   test "real HTTP returns allowlisted JSON", context do
     assert {:ok, %{body: metadata}} = fetch(context, :valid)
     assert metadata == context.metadata
@@ -110,7 +117,7 @@ defmodule VoelgoedAi.Accounts.EntraHTTPAdapterTest do
 
     assert {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(server)
     Process.put({EntraHTTPAdapter, :loopback_port}, port)
-    EntraHTTPAdapter.request(:get, context.url, nil, [], context.registration)
+    EntraHTTPAdapter.request(:get, context.url, nil, [], registration: context.registration)
   after
     Process.delete({EntraHTTPAdapter, :loopback_port})
   end

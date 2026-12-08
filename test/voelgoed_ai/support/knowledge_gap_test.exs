@@ -176,15 +176,23 @@ defmodule VoelgoedAi.Support.KnowledgeGapTest do
 
     task =
       Task.async(fn ->
-        Retrieval.with_rank_measurement(
-          fn _, _, _ ->
-            Agent.update(ctx.support.fake, &Map.put(&1, :decision_history_barrier, owner))
+        VoelgoedAi.Support.RunProcessing.with_post_retrieval_fixture(
+          fn found ->
+            refute Repo.in_transaction?()
+            assert {:ok, %{status: :no_evidence}} = found
+            send(owner, {:post_retrieval, self()})
+
+            receive do
+              :resume_post_retrieval -> :ok
+            after
+              10_000 -> flunk("post-retrieval fixture barrier timed out")
+            end
           end,
           fn -> perform(id) end
         )
       end)
 
-    assert_receive {:decision_history, worker}, 5_000
+    assert_receive {:post_retrieval, worker}, 5_000
 
     raw =
       VoelgoedAi.KnowledgeFixtures.payload()
@@ -192,7 +200,7 @@ defmodule VoelgoedAi.Support.KnowledgeGapTest do
       |> Map.put("source_references", [%{"kind" => "document", "ref" => "ordinary-faq"}])
 
     %{id: revision_id} = publish(ctx.staff, %{id: scope.collection_id}, raw, "-LATE")
-    send(worker, :resume_decision_history)
+    send(worker, :resume_post_retrieval)
 
     assert :ok = Task.await(task, 6_000)
     assert %{state: :completed, shadow_disposition: :local_handoff} = run(id)
