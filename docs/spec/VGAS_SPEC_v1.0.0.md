@@ -4,6 +4,36 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-014 — Ash and Phoenix LiveView advisory refresh
+
+Accepted by the owner on 2026-12-09 as a narrow security correction to
+A-013 for VGAS-35 (PR #37). The owner approved the pin supersession below;
+this text is authority only after that approval and is not accepted before
+it.
+
+- Supersede only the A-013 Ash pin `3.40.0` with `== 3.40.1`
+  (EEF-CVE-2026-118894, CVE-2026-118894, GHSA-xv53-f8w2-j667: `authorize? true`
+  calculations read relationships loaded through an embedded or struct value
+  without authorization). `mix hex.audit` flags Ash `3.40.0`.
+- Raise the Phoenix LiveView constraint from `~> 1.2.15` to `~> 1.2.16`
+  (EEF-CVE-2026-144442, CVE-2026-144442, GHSA-j3px-pm98-mpw3: cross-site
+  scripting in `Phoenix.Component.dynamic_tag/1` through attribute injection in
+  the tag name). The locked version moves from `1.2.15` to `1.2.16`.
+- The release package check reads the LiveView browser bundle from the locked
+  package path. That path moves to `1.2.16` in the same change.
+- Retain every other A-011, A-012 and A-013 pin and condition, including
+  AshAuthentication `5.0.0-rc.21`, Assent `0.4.0` and
+  AshAuthenticationPhoenix `3.0.0-rc.12`.
+- Reason: the fresh locked `mix hex.audit` on the A-013 lock exits 1 with these
+  two advisories. Both patched versions are published on Hex.
+- Rollback: reverting this correction reintroduces both advisories. Do not
+  roll back to the `3.40.0` or `1.2.15` pins. If a regression appears, inhibit
+  the affected runtime path and ship a compatible forward fix.
+- This is not a general change to the stable-first rule. All gates remain in
+  force: complete Application CI, independent exact-head review and owner
+  approval for merge. No deployment, paid inference, real data processing or
+  production activation is authorized.
+
 ## Amendment A-013 — December security pin refresh
 
 Accepted by the owner on 2026-12-08 within VGAS-31 and the coordinated

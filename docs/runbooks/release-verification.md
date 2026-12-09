@@ -52,7 +52,7 @@ bash .github/scripts/compare_release_payloads.sh vgas-release:first vgas-release
   before replacing the source. A rejection preserves the original bytes.
   Local DEV and TEST use the original package.
   [Reasoning normalization](../../rel/build/normalize_reasoning_details.sh)
-- Phoenix 1.8.17 and LiveView 1.2.15 provide their minified browser bundles via
+- Phoenix 1.8.17 and LiveView 1.2.16 provide their minified browser bundles via
   the locked Hex packages. The app ships the staff CSS and JS from
   `priv/static/staff/`. DEV pins the esbuild and Tailwind wrappers to versions
   0.25.0 and 4.3.0. The release uses the four existing asset files directly.
