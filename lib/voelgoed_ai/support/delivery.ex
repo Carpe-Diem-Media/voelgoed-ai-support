@@ -639,8 +639,9 @@ defmodule VoelgoedAi.Support.Delivery do
     denied_before_write? =
       result in [{:error, {:not_issued, :disabled}}, {:error, {:not_issued, :deadline}}]
 
-    if current_claim?(delivery, claim) and
-         (denied_before_write? or DateTime.compare(now, delivery.lease_expires_at) == :lt) do
+    if (current_claim?(delivery, claim) and
+          (denied_before_write? or DateTime.compare(now, delivery.lease_expires_at) == :lt)) or
+         accepted_after_fence?(delivery, claim, session, now, result) do
       if not denied_before_write? and config.binding.security_epoch == claim.binding_epoch do
         :ok = BindingCircuit.record(config.binding, generation, now, result)
       end
@@ -650,6 +651,27 @@ defmodule VoelgoedAi.Support.Delivery do
       {:ok, :stale_claim}
     end
   end
+
+  # Qualified acceptance from the exact authorized attempt still settles SENT
+  # when the edit fence moved the row to UNKNOWN while the POST was in flight.
+  # The committed dispatch marker, claim generation, destination and the
+  # adapter-qualified message id bind the settlement to that attempt alone. The
+  # claim lease must still be open at settlement: a sweep that fenced an expired
+  # writer leaves the same UNKNOWN row, and that writer must not settle it.
+  # Read sequence is not compared: a reconciliation read may have advanced it,
+  # and the write response is itself the evidence. Any other state, including
+  # ABANDONED or a changed attempt, leaves the row untouched.
+  defp accepted_after_fence?(delivery, claim, session, now, {:ok, destination, id}) do
+    delivery.id == claim.id and delivery.state == :unknown and
+      delivery.purpose == :public_reply and
+      delivery.claim_generation == claim.claim_generation and
+      delivery.dispatch_authorized_at == claim.dispatch_authorized_at and
+      DateTime.compare(now, claim.lease_expires_at) == :lt and
+      destination == ChatwootAdapter.destination(session) and
+      is_integer(id) and id in 1..9_223_372_036_854_775_807
+  end
+
+  defp accepted_after_fence?(_, _, _, _, _), do: false
 
   defp finish_post(session, %{purpose: :public_reply} = delivery, now, {:ok, destination, id})
        when is_integer(id) and id in 1..9_223_372_036_854_775_807 do
