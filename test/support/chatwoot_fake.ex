@@ -189,6 +189,13 @@ defmodule VoelgoedAi.ChatwootFake do
     {response, state}
   end
 
+  # A well-formed acceptance for a different conversation. Nothing is recorded in
+  # the destination under test, so no bot message appears there.
+  defp simulate_reply(%{write_mode: :wrong_destination} = state, destination, _) do
+    other = %{destination | conversation: destination.conversation + 1}
+    {{:ok, other, System.unique_integer([:positive])}, state}
+  end
+
   defp simulate_reply(state, destination, operation) do
     id = System.unique_integer([:positive])
     message = %Message{id: id, sender: :bot, visibility: :public, operation: operation}

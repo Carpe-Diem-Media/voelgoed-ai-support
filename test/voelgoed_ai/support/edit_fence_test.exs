@@ -4,7 +4,8 @@ defmodule VoelgoedAi.Support.EditFenceTest do
   # workflow_test.exs.
   use ExUnit.Case, async: false
 
-  alias VoelgoedAi.SupportDBCase
+  alias Ecto.Adapters.SQL
+  alias VoelgoedAi.{Repo, SupportDBCase}
   alias VoelgoedAi.Support
   alias VoelgoedAi.Support.{Delivery, Ingress, Recovery}
 
@@ -151,6 +152,48 @@ defmodule VoelgoedAi.Support.EditFenceTest do
              )
 
     assert [_] = SupportDBCase.writes(ctx)
+  end
+
+  test "a valid acceptance for the wrong destination cannot settle or count as circuit success",
+       ctx do
+    id = SupportDBCase.prepare_reply(ctx)
+    binding = Ecto.UUID.dump!(ctx.binding_id)
+
+    # One transient failure is on record. A success recorded for this binding
+    # would reset it to zero, so the unchanged count shows nothing was recorded.
+    SQL.query!(
+      Repo,
+      """
+      INSERT INTO support_binding_circuits (binding_id, generation, failures)
+      VALUES ($1, 0, 1)
+      ON CONFLICT (binding_id) DO UPDATE SET generation = 0, failures = 1
+      """,
+      [binding]
+    )
+
+    SupportDBCase.write_mode(ctx, :wrong_destination)
+    SupportDBCase.block_next_write(ctx, self())
+    task = Task.async(fn -> Delivery.deliver(id) end)
+    assert_receive {:chatwoot_write, worker}, 1_000
+
+    assert {:ok, _} = Ingress.accept(edit(ctx))
+    send(worker, :resume_chatwoot_write)
+    Task.await(task, 5_000)
+
+    # The qualified id belongs to another conversation, so the fenced attempt
+    # keeps its original UNKNOWN state and reason, and no bot message lands here.
+    assert %{rows: [["unknown", 1, "history_changed"]]} =
+             SupportDBCase.delivery_rows(ctx, "state, attempt_count, uncertainty_reason")
+
+    assert %{rows: [[1]]} =
+             SQL.query!(
+               Repo,
+               "SELECT failures FROM support_binding_circuits WHERE binding_id = $1",
+               [binding]
+             )
+
+    assert [_] = SupportDBCase.writes(ctx)
+    assert [] = bot_messages(ctx)
   end
 
   # Runs one POST whose attempt an edit fences to UNKNOWN while the write is in

@@ -665,6 +665,7 @@ defmodule VoelgoedAi.Support.Delivery do
     delivery.id == claim.id and delivery.state == :unknown and
       delivery.purpose == :public_reply and
       delivery.claim_generation == claim.claim_generation and
+      not is_nil(claim.dispatch_authorized_at) and
       delivery.dispatch_authorized_at == claim.dispatch_authorized_at and
       DateTime.compare(now, claim.lease_expires_at) == :lt and
       destination == ChatwootAdapter.destination(session) and
