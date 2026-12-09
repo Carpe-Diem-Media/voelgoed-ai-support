@@ -16,6 +16,8 @@ supersedes the specified pins and authorizes the coordinated VGAS-31/32/33
 corrective PR without changing the live acceptance gates.
 [Amendment A-013](spec/VGAS_SPEC_v1.0.0.md#amendment-a-013--december-security-pin-refresh)
 updates the Ash and AshAuthentication security pins; all gates remain in force.
+[Amendment A-014](spec/VGAS_SPEC_v1.0.0.md#amendment-a-014--ash-and-phoenix-liveview-advisory-refresh)
+supersedes only the Ash `3.40.0` pin and the LiveView `1.2.15` constraint; all gates remain in force.
 
 | Slice | Goal | Scope/exit evidence | Dependencies |
 |---|---|---|---|
