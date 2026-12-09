@@ -221,7 +221,7 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   # fixtures opt in explicitly so the same decision branch runs without the
   # staging transport.
   @doc false
-  def takeover_on_human_message?, do: staging?() or match?(%{takeover_on_human: true}, fixture())
+  def takeover_on_human_message?, do: staging?() or takeover_fixture?()
 
   @doc false
   def write(operation, destination, args, deadline, %OutboundDelivery{} = claim, generation)
@@ -379,10 +379,14 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
         _ -> []
       end
     end
+
+    defp takeover_fixture?, do: match?(%{takeover_on_human: true}, fixture())
   else
     @doc false
     def fixture, do: nil
     # No Chatwoot adapter or trusted inbox is registered outside TEST.
     defp fixtures, do: []
+    # Outside TEST the fixture is always nil, so no takeover opt-in exists.
+    defp takeover_fixture?, do: false
   end
 end
