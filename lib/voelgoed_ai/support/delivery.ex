@@ -266,6 +266,9 @@ defmodule VoelgoedAi.Support.Delivery do
           Ownership.human_takeover(session, %{observed_assignee: :human, observed_at: now}, now)
         end
 
+      ChatwootAdapter.staging?() and ChatwootAdapter.has_human_message?(history) ->
+        Ownership.human_takeover(session, %{observed_assignee: :human, observed_at: now}, now)
+
       Ownership.eligible_bot?(config, session, observation) ->
         with {:ok, inputs} <- RunProcessing.inputs(delivery.run_id),
              :ok <- RunProcessing.check_coverage(inputs, history),
@@ -744,7 +747,7 @@ defmodule VoelgoedAi.Support.Delivery do
             RunProcessing.valid_run?(config, session, config.run)
 
         :handoff_status ->
-          session.state == :handoff_pending
+          session.state == :handoff_pending and config.control.mode != :staging
       end
   end
 

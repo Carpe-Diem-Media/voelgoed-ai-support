@@ -115,6 +115,46 @@ defmodule VoelgoedAiWeb.ChatwootWebhookTest do
     end
   end
 
+  test "the pinned flat conversation presenter is accepted only as a scoped observation" do
+    flat = %{
+      "event" => "conversation_status_changed",
+      "id" => 3,
+      "inbox_id" => 2,
+      "account" => %{"id" => 1},
+      "meta" => %{"sender" => %{"id" => 5}}
+    }
+
+    assert {:ok,
+            %{
+              event_type: :conversation_observed,
+              kind: :observation,
+              conversation_id: 3,
+              contact_id: 5
+            } = receipt, _} = authenticate(signed(Jason.encode!(flat)))
+
+    refute Map.has_key?(receipt, :message_id)
+
+    for mismatched <- [
+          put_in(flat["account"]["id"], 99),
+          put_in(flat["inbox_id"], 99),
+          put_in(flat["meta"]["sender"]["id"], 0)
+        ] do
+      assert {:reject, 403} = authenticate(signed(Jason.encode!(mismatched)))
+    end
+  end
+
+  test "a signed contact edit is an observation that fences pending reply work" do
+    updated = Map.put(payload(), "event", "message_updated")
+
+    assert {:ok,
+            %{
+              event_type: :message_updated,
+              kind: :observation,
+              message_id: 4,
+              edited_contact_message?: true
+            }, _} = authenticate(signed(Jason.encode!(updated)))
+  end
+
   test "default endpoint does not accept Chatwoot work" do
     conn = signed(Jason.encode!(payload()))
     assert VoelgoedAiWeb.Endpoint.call(conn, VoelgoedAiWeb.Endpoint.init([])).status == 404

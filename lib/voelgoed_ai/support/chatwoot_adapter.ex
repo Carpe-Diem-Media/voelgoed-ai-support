@@ -8,6 +8,7 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   alias VoelgoedAi.Governance.EmergencyOverride
   alias VoelgoedAi.Repo
   alias VoelgoedAi.Support.{Delivery, OutboundDelivery}
+  alias VoelgoedAi.Support.ChatwootStaging
 
   defmodule Destination do
     @moduledoc "Server-derived qualification for one Chatwoot conversation."
@@ -40,21 +41,30 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   defmodule Message do
     @moduledoc "One public message fact in verified history order."
     @enforce_keys [:id, :sender, :visibility]
-    defstruct @enforce_keys ++ [:operation]
+    defstruct @enforce_keys ++
+                [operation: nil, created_at: nil, attachments?: false, edited?: false]
 
     @type t :: %__MODULE__{
             id: pos_integer(),
             sender: :contact | :bot | :human,
             visibility: :public | :private,
-            operation: String.t() | nil
+            operation: String.t() | nil,
+            created_at: non_neg_integer() | nil,
+            attachments?: boolean(),
+            edited?: boolean()
           }
   end
 
   defmodule History do
     @moduledoc "A bounded public-message projection qualified to one conversation."
     @enforce_keys [:destination, :messages]
-    defstruct @enforce_keys
-    @type t :: %__MODULE__{destination: Destination.t(), messages: [Message.t()]}
+    defstruct @enforce_keys ++ [contact: nil]
+
+    @type t :: %__MODULE__{
+            destination: Destination.t(),
+            messages: [Message.t()],
+            contact: pos_integer() | nil
+          }
   end
 
   defmodule TextMessage do
@@ -89,7 +99,65 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   def in_scope?(row) do
     keys = [:installation_ref, :external_account_id, :external_inbox_id]
 
-    Enum.any?(fixtures(), &(Map.take(&1, keys) == Map.take(row, keys)))
+    case staging_config() do
+      %ChatwootStaging.Config{} = config -> ChatwootStaging.in_scope?(config, row)
+      nil -> Enum.any?(fixtures(), &(Map.take(&1, keys) == Map.take(row, keys)))
+    end
+  end
+
+  @doc false
+  def staging?, do: match?(%ChatwootStaging.Config{}, staging_config())
+
+  @doc false
+  def ingress_enabled?, do: staging?() or is_map(fixture())
+
+  @doc false
+  def staging_config do
+    case Application.get_env(:voelgoed_ai, :chatwoot_adapter, :disabled) do
+      {:staging, %ChatwootStaging.Config{} = config} -> config
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def webhook_scope(installation) when is_binary(installation) do
+    case staging_config() do
+      %ChatwootStaging.Config{installation_ref: ^installation} = config ->
+        {:ok,
+         %{
+           installation_ref: config.installation_ref,
+           external_account_id: config.account_id,
+           external_inbox_id: config.inbox_id
+         }, config.signing_secret}
+
+      nil ->
+        if Application.get_env(:voelgoed_ai, :chatwoot_adapter, :disabled) == :disabled do
+          {:error, :disabled}
+        else
+          fixture_webhook_scope(installation)
+        end
+
+      # Unknown installations get the same 404 as an unconfigured endpoint.
+      _ ->
+        {:error, :disabled}
+    end
+  end
+
+  def webhook_scope(_), do: {:error, :disabled}
+
+  if Mix.env() == :test do
+    defp fixture_webhook_scope(installation) do
+      case fixture() do
+        %{installation_ref: ^installation, signing_key: key} = fixture ->
+          {:ok, Map.take(fixture, [:installation_ref, :external_account_id, :external_inbox_id]),
+           key}
+
+        _ ->
+          {:error, :disabled}
+      end
+    end
+  else
+    defp fixture_webhook_scope(_), do: {:error, :disabled}
   end
 
   @type read_failure :: :scope_denied | :unavailable | :deadline | :rate_limited
@@ -111,8 +179,19 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   def now do
     case Enum.find(fixtures(), &Map.has_key?(&1, :clock)) do
       %{clock: clock} -> clock.()
-      nil -> DateTime.utc_now()
+      nil -> test_now()
     end
+  end
+
+  if Mix.env() == :test do
+    defp test_now do
+      case Application.get_env(:voelgoed_ai, :support_fixture) do
+        %{clock: clock} when is_function(clock, 0) -> clock.()
+        _ -> DateTime.utc_now()
+      end
+    end
+  else
+    defp test_now, do: DateTime.utc_now()
   end
 
   @doc false
@@ -134,10 +213,22 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
   end
 
   @doc false
+  def runtime_write_enabled? do
+    staging?() or write_fixture?()
+  end
+
+  # A public human message hands the session to the operator in staging. TEST
+  # fixtures opt in explicitly so the same decision branch runs without the
+  # staging transport.
+  @doc false
+  def takeover_on_human_message?, do: staging?() or match?(%{takeover_on_human: true}, fixture())
+
+  @doc false
   def write(operation, destination, args, deadline, %OutboundDelivery{} = claim, generation)
       when operation in [:reply, :open_for_handoff] do
     with false <- Repo.in_transaction?(),
-         %{adapter: {module, context}} <- configured_adapter(),
+         %{adapter: {module, context}, staging?: staging?} <- configured_adapter(),
+         true <- not staging? or operation == :reply,
          false <- EmergencyOverride.asserted?(),
          true <- Delivery.current_for_wire?(operation, destination, args, claim, generation),
          false <- EmergencyOverride.asserted?() do
@@ -164,8 +255,18 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
     end
   end
 
-  defp configured_adapter,
-    do: Enum.find(fixtures(), &match?(%{adapter: {_, _}}, &1))
+  defp configured_adapter do
+    case staging_config() do
+      %ChatwootStaging.Config{} = config ->
+        %{adapter: {ChatwootStaging, config}, staging?: true, history_limit: 20}
+
+      nil ->
+        case Enum.find(fixtures(), &match?(%{adapter: {_, _}}, &1)) do
+          %{adapter: _} = fixture -> Map.put(fixture, :staging?, false)
+          _ -> nil
+        end
+    end
+  end
 
   @doc false
   def observe(session, deadline) do
@@ -186,15 +287,17 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
 
   @doc false
   def history(session, deadline) do
-    limit = fixture()[:history_limit]
+    limit = if staging?(), do: 20, else: fixture()[:history_limit]
 
     if is_integer(limit) and limit > 0 do
       destination = destination(session)
 
       case call(:history, destination, [limit], deadline) do
-        {:ok, %History{destination: ^destination, messages: messages}}
+        {:ok, %History{destination: ^destination, messages: messages} = history}
         when is_list(messages) and length(messages) <= limit ->
-          if Enum.all?(messages, &public_message?/1),
+          contact_matches? = history.contact == session.contact_id
+
+          if contact_matches? and Enum.all?(messages, &public_message?/1),
             do: {:ok, messages},
             else: {:error, :scope_denied}
 
@@ -250,6 +353,11 @@ defmodule VoelgoedAi.Support.ChatwootAdapter do
     @doc false
     def receipt_text(_, _), do: {:error, :unavailable}
   end
+
+  def has_human_message?(messages) when is_list(messages),
+    do: Enum.any?(messages, &match?(%Message{sender: :human, visibility: :public}, &1))
+
+  def has_human_message?(_), do: false
 
   defp public_message?(%Message{visibility: :public, id: id, sender: sender}),
     do:

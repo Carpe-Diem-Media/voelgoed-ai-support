@@ -22,7 +22,7 @@ defmodule VoelgoedAi.Governance.AutomationControl do
       check_constraint(:status, "automation_controls_status",
         check: """
         security_epoch >= 0 AND ((status = 'disabled' AND mode = 'disabled') OR
-                                 (status = 'enabled' AND mode IN ('fake', 'shadow_test')))
+                                 (status = 'enabled' AND mode IN ('fake', 'shadow_test', 'staging')))
         """
       )
     end
@@ -54,7 +54,7 @@ defmodule VoelgoedAi.Governance.AutomationControl do
     attribute(:mode, :atom,
       allow_nil?: false,
       default: :disabled,
-      constraints: [one_of: [:disabled, :fake, :shadow_test]]
+      constraints: [one_of: [:disabled, :fake, :shadow_test, :staging]]
     )
 
     attribute(:security_epoch, :integer, allow_nil?: false, default: 0, constraints: [min: 0])

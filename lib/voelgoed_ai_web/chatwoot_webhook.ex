@@ -1,12 +1,13 @@
 defmodule VoelgoedAiWeb.ChatwootWebhook do
   @moduledoc """
   Authenticates the pinned Agent Bot candidate before parsing request content.
-  The endpoint only accepts the configured installation and the TEST adapter.
+  The endpoint only accepts the configured installation and account/inbox.
   """
 
   import Plug.Conn
 
   alias Jason.OrderedObject
+  alias VoelgoedAi.Support.{ChatwootAdapter, Ingress}
 
   @max_bytes 65_536
   @max_id 9_223_372_036_854_775_807
@@ -14,17 +15,15 @@ defmodule VoelgoedAiWeb.ChatwootWebhook do
 
   def init(opts), do: opts
 
-  if Mix.env() == :test do
-    alias VoelgoedAi.Support.{ChatwootAdapter, Ingress}
-
-    def call(%{method: "POST", path_info: ["webhooks", "chatwoot", installation]} = conn, _opts) do
+  def call(%{path_info: ["webhooks", "chatwoot", installation]} = conn, _opts) do
+    if conn.method == "POST" do
       status =
-        with %{installation_ref: ^installation, signing_key: key, adapter: {_, _}} = fixture <-
-               ChatwootAdapter.fixture(),
-             {:ok, event, conn} <- authenticate(conn, fixture, key, ChatwootAdapter.now()),
+        with {:ok, scope, signing_key} <- ChatwootAdapter.webhook_scope(installation),
+             {:ok, event, conn} <- authenticate(conn, scope, signing_key, ChatwootAdapter.now()),
              {:ok, _id} <- Ingress.accept(event) do
           {conn, 204}
         else
+          {:error, :disabled} -> {conn, 404}
           {:reject, status} -> {conn, status}
           {:error, :scope_denied} -> {conn, 403}
           {:error, _} -> {conn, 500}
@@ -33,10 +32,9 @@ defmodule VoelgoedAiWeb.ChatwootWebhook do
 
       {conn, code} = status
       conn |> send_resp(code, "") |> halt()
+    else
+      conn |> send_resp(404, "") |> halt()
     end
-  else
-    def call(%{method: "POST", path_info: ["webhooks", "chatwoot", _]} = conn, _opts),
-      do: conn |> send_resp(404, "") |> halt()
   end
 
   def call(conn, _opts), do: conn
@@ -205,6 +203,40 @@ defmodule VoelgoedAiWeb.ChatwootWebhook do
     end
   end
 
+  # The pinned flat conversation presenter (Chatwoot v4.20.0 webhook_data) keeps
+  # id, account, inbox_id and meta at the top level with no conversation wrapper.
+  defp qualify(
+         %{
+           "id" => conversation,
+           "account" => %{"id" => account},
+           "inbox_id" => inbox,
+           "meta" => %{"sender" => %{"id" => contact}},
+           "event" => type
+         } = payload,
+         %{external_account_id: account, external_inbox_id: inbox, installation_ref: installation}
+       )
+       when conversation in 1..@max_id and contact in 1..@max_id and is_binary(type) and
+              type in ["conversation_status_changed", "conversation_updated"] and
+              not is_map_key(payload, "conversation") and not is_map_key(payload, "inbox") do
+    with true <- consistent?(payload, "account_id", account),
+         true <- consistent?(payload, "inbox_id", inbox),
+         true <- consistent?(payload, "conversation_id", conversation) do
+      event(
+        type,
+        %{},
+        %{
+          installation_ref: installation,
+          external_account_id: account,
+          external_inbox_id: inbox,
+          conversation_id: conversation,
+          contact_id: contact
+        }
+      )
+    else
+      _ -> {:reject, 403}
+    end
+  end
+
   defp qualify(_, _), do: {:reject, 403}
 
   defp consistent?(object, key, expected), do: Map.get(object, key, expected) === expected
@@ -213,7 +245,15 @@ defmodule VoelgoedAiWeb.ChatwootWebhook do
        when type in ["message_created", "message_updated"] and id in 1..@max_id do
     kind = if type == "message_created", do: message_kind(payload, identity), else: :observation
     event_type = if type == "message_created", do: :message_created, else: :message_updated
-    {:ok, Map.merge(identity, %{event_type: event_type, message_id: id, kind: kind})}
+    edited_contact_message? = type == "message_updated" and contact_message?(payload, identity)
+
+    {:ok,
+     Map.merge(identity, %{
+       event_type: event_type,
+       message_id: id,
+       kind: kind,
+       edited_contact_message?: edited_contact_message?
+     })}
   end
 
   defp event(type, _payload, _identity) when type in ["message_created", "message_updated"],
@@ -261,4 +301,17 @@ defmodule VoelgoedAiWeb.ChatwootWebhook do
     do: :observation
 
   defp message_kind(_, _), do: :ignored
+
+  defp contact_message?(
+         %{
+           "message_type" => "incoming",
+           "private" => false,
+           "sender" => %{"id" => contact} = sender
+         },
+         %{contact_id: contact}
+       )
+       when not is_map_key(sender, "type"),
+       do: true
+
+  defp contact_message?(_, _), do: false
 end

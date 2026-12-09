@@ -172,7 +172,7 @@ defmodule VoelgoedAi.Governance.AuditEvent do
     external_inbox_id: [type: :integer, constraints: [min: 1]],
     handoff_team_id: [type: :integer, constraints: [min: 1]],
     operating_mode: [type: :atom, constraints: [one_of: [:shadow, :assisted, :automatic]]],
-    mode: [type: :atom, constraints: [one_of: [:disabled, :fake, :shadow_test]]]
+    mode: [type: :atom, constraints: [one_of: [:disabled, :fake, :shadow_test, :staging]]]
   ]
 
   @state_fields [

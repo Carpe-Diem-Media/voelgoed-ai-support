@@ -96,10 +96,12 @@ defmodule VoelgoedAi.Support.Ownership do
 
   @doc false
   def write_enabled?(config) do
+    mode = if ChatwootAdapter.staging?(), do: :staging, else: :fake
+
     not EmergencyOverride.blocked?(config.control) and permitted?(config) and
       config.binding.operating_mode == :automatic and
-      config.control.status == :enabled and config.control.mode == :fake and
-      ChatwootAdapter.write_fixture?()
+      config.control.status == :enabled and config.control.mode == mode and
+      ChatwootAdapter.runtime_write_enabled?()
   end
 
   if Mix.env() == :test do
@@ -289,10 +291,10 @@ defmodule VoelgoedAi.Support.Ownership do
 
   @doc false
   def request_locked(config, %{state: :bot_active} = session, now) do
-    if write_enabled?(config) do
-      stage_handoff(config, session, now, :explicit_handoff)
-    else
-      request_local_locked(config, session, now)
+    cond do
+      ChatwootAdapter.staging?() -> request_local_locked(config, session, now)
+      write_enabled?(config) -> stage_handoff(config, session, now, :explicit_handoff)
+      true -> request_local_locked(config, session, now)
     end
   end
 
@@ -325,13 +327,19 @@ defmodule VoelgoedAi.Support.Ownership do
         } = session,
         now
       ) do
-    if write_enabled?(config) or
-         (config.binding.operating_mode == :shadow and permitted?(config)) do
-      # Shadow records the intent and inhibit. Delivery still checks mode and
-      # fresh remote ownership before permitting a status write.
-      stage_handoff(config, session, now, :late_input)
-    else
-      {:ok, session}
+    cond do
+      ChatwootAdapter.staging?() and write_enabled?(config) ->
+        request_local_locked(config, session, now)
+
+      write_enabled?(config) or
+          (not ChatwootAdapter.staging?() and config.binding.operating_mode == :shadow and
+             permitted?(config)) ->
+        # Shadow records the intent and inhibit. Delivery still checks mode and
+        # fresh remote ownership before permitting a status write.
+        stage_handoff(config, session, now, :late_input)
+
+      true ->
+        {:ok, session}
     end
   end
 
@@ -476,6 +484,21 @@ defmodule VoelgoedAi.Support.Ownership do
   end
 
   def fence_unincorporated_input(_, _, _), do: :ok
+
+  @doc false
+  def fence_message_update(event, now) do
+    with {:ok, session} <- lock_latest(event) do
+      if session && session.contact_id == event.contact_id &&
+           Map.take(session, @conversation) == Map.take(event, @conversation) do
+        fence_work(session, now, :history_changed, %{
+          purpose: :public_reply,
+          or: [%{state: :sending}, %{deadline_at: %{greater_than: now}}]
+        })
+      else
+        :ok
+      end
+    end
+  end
 
   defp fence(session, now, reason), do: fence_work(session, now, reason, %{})
 

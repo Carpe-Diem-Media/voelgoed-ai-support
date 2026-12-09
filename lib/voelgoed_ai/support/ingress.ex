@@ -31,17 +31,10 @@ defmodule VoelgoedAi.Support.Ingress do
       {:error, :receipt_storage}
   end
 
-  if Mix.env() == :test do
-    defp accept_in_scope(event, scope, persist) do
-      with %{} = fixture <- ChatwootAdapter.fixture(),
-           true <- Map.take(fixture, @inbox) == scope do
-        persist.(event, scope)
-      else
-        _ -> {:error, :scope_denied}
-      end
-    end
-  else
-    defp accept_in_scope(_event, _scope, _persist), do: {:error, :scope_denied}
+  defp accept_in_scope(event, scope, persist) do
+    if ChatwootAdapter.ingress_enabled?() and ChatwootAdapter.in_scope?(scope),
+      do: persist.(event, scope),
+      else: {:error, :scope_denied}
   end
 
   defp receipt_transaction(event, scope) do
@@ -85,14 +78,23 @@ defmodule VoelgoedAi.Support.Ingress do
   # The INSERT allocates registration order while the configuration lock is held.
   # The lock stays held through commit, so another receipt cannot overtake it.
   defp register(event, config) do
-    attrs = Map.put(event, :correlation_id, Ash.UUIDv7.generate())
+    attrs =
+      event
+      |> Map.delete(:edited_contact_message?)
+      |> Map.put(:correlation_id, Ash.UUIDv7.generate())
 
-    with {:ok, context} <- signed_human_inhibit(event, config),
+    with :ok <- fence_edited_message(event),
+         {:ok, context} <- signed_human_inhibit(event, config),
          {:ok, event} <- store_create(InboundEvent, :register, attrs),
          {:ok, event} <- finish_receipt(event, context) do
       {:ok, event.id}
     end
   end
+
+  defp fence_edited_message(%{edited_contact_message?: true} = event),
+    do: Ownership.fence_message_update(event, ChatwootAdapter.now())
+
+  defp fence_edited_message(_), do: :ok
 
   defp finish_receipt(%{kind: :ignored} = event, _context),
     do: store_update(event, :ignore, %{processed_at: ChatwootAdapter.now()})

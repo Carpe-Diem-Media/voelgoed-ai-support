@@ -15,7 +15,7 @@ defmodule VoelgoedAi.SupportDBCase do
   alias VoelgoedAi.Support.{InboxBinding, Ingress, RunProcessing}
   alias VoelgoedAiWeb.Endpoint
 
-  @signing_key "synthetic-chatwoot-signing-key"
+  @signing_key "synthetic-chatwoot-signing-key-32"
 
   def setup(opts \\ []) do
     {staff, admin, operator} = Keyword.get_lazy(opts, :staff, &setup_staff/0)
@@ -75,6 +75,7 @@ defmodule VoelgoedAi.SupportDBCase do
         assistant,
         Map.merge(workflow, %{
           shadow_evaluation: not is_nil(shadow),
+          takeover_on_human: Keyword.get(opts, :takeover_on_human, false),
           assisted_draft: Keyword.get(opts, :assisted, false),
           evidence_fixture: Keyword.get(opts, :evidence_fixture, false),
           external_inbox_id: inbox_id,

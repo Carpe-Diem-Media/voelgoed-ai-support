@@ -65,7 +65,8 @@ defmodule VoelgoedAi.ChatwootFake do
               {:ok,
                %History{
                  destination: Map.get(state, :history_destination, destination),
-                 messages: Enum.take(remote.history, -limit)
+                 messages: Enum.take(remote.history, -limit),
+                 contact: remote.observation.contact
                }}
             end
           end)
