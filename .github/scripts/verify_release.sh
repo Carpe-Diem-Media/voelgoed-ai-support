@@ -208,7 +208,7 @@ check_asset() {
 [[ "$(probe "${tls_probe[@]}" -o /dev/null -w '%{http_code}' "$tls_origin/staff/assets/operations.css")" == 403 ]]
 check_asset knowledge.css /app/lib/voelgoed_ai-0.1.0/priv/static/staff/knowledge.css 'text/css'
 check_asset knowledge.js /app/lib/voelgoed_ai-0.1.0/priv/static/staff/knowledge.js '(text|application)/javascript'
-check_asset phoenix/phoenix.min.js /app/lib/phoenix-1.8.17/priv/static/phoenix.min.js '(text|application)/javascript'
+check_asset phoenix/phoenix.min.js /app/lib/phoenix-1.8.18/priv/static/phoenix.min.js '(text|application)/javascript'
 check_asset live_view/phoenix_live_view.min.js /app/lib/phoenix_live_view-1.2.16/priv/static/phoenix_live_view.min.js '(text|application)/javascript'
 [[ "$(probe "${tls_probe[@]}" -o /dev/null -w '%{http_code}' "$tls_origin/staff/assets/phoenix/phoenix.js")" == 404 ]]
 [[ "$(probe "${tls_probe[@]}" -H 'Host: denied.example.test' -o /dev/null -w '%{http_code}' "$tls_origin/staff/assets/knowledge.css")" == 401 ]]

@@ -4,6 +4,19 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-015 — Phoenix socket security refresh
+
+Master Gate authorized VGAS-37 as a separate Phoenix dependency correction.
+
+- Raise the Phoenix constraint from `~> 1.8.17` to `~> 1.8.18` and lock
+  `1.8.18` for CVE-2026-121807 / GHSA-mp48-9ff3-7rrv. The packaged release
+  check verifies the browser asset at the new version's path.
+- Retain the A-011 through A-014 authentication constraints and other
+  dependency pins. Keep the required audit, independent review and exact-head
+  CI in force. Deployment and live inference require separate authorization.
+- Reverting to Phoenix `1.8.17` reintroduces the advisory. If a regression
+  appears, keep the affected release inhibited and qualify a forward fix.
+
 ## Amendment A-014 — Ash and Phoenix LiveView advisory refresh
 
 Accepted by the owner on 2026-12-09 as a narrow security correction to
