@@ -320,10 +320,13 @@ defmodule VoelgoedAi.Support.ChatwootStaging do
         compressed: false,
         decode_body: false,
         into: &collect_bounded/2,
-        finch: [pool_timeout: timeout],
-        connect_options: [timeout: timeout],
-        receive_timeout: timeout,
-        request_timeout: timeout
+        finch: [
+          pool_timeout: timeout,
+          receive_timeout: timeout,
+          request_timeout: timeout,
+          protocols: [:http1],
+          conn_opts: [transport_opts: [timeout: timeout]]
+        ]
       ]
 
       options = Keyword.merge(request_options(config), request_options)

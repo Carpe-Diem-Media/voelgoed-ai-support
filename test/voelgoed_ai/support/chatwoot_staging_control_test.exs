@@ -5,6 +5,233 @@ defmodule VoelgoedAi.Support.ChatwootStagingControlTest do
   alias VoelgoedAi.{Repo, Support, SupportDBCase, SupportFixtures}
   alias VoelgoedAi.Governance.AutomationControl
   alias VoelgoedAi.Support.{ChatwootAdapter, ChatwootStaging, Configuration, RunProcessing}
+  alias VoelgoedAi.Support.ChatwootAdapter.Destination
+  alias VoelgoedAi.Support.Workers.{Deliver, ProcessEvent, ProcessRun, Reconcile}
+
+  defmodule Loopback do
+    import Plug.Conn
+
+    def init(options), do: options
+
+    def call(conn, %{owner: owner, respond: respond}) do
+      {:ok, body, conn} = read_body(conn)
+
+      send(
+        owner,
+        {:wire, conn.method, conn.request_path, get_req_header(conn, "api_access_token"), body}
+      )
+
+      {status, payload} = respond.(conn, body)
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(status, Jason.encode!(payload))
+    end
+  end
+
+  for {scenario, expected} <- [accepted: "sent", ambiguous: "unknown"] do
+    test "signed staging worker chain settles #{scenario} after exactly one Finch POST" do
+      ctx = SupportDBCase.setup(enable: false)
+      scenario = unquote(scenario)
+      config = start_loopback(ctx, scenario)
+      enable_staging(ctx, config)
+      run_id = start_run(ctx)
+
+      SupportDBCase.advance_clock(ctx, 2)
+      assert :ok = perform_job(ProcessRun, "run_id", run_id)
+
+      assert %{rows: [[delivery_id]]} = SupportDBCase.delivery_rows(ctx, "id::text")
+      assert :ok = perform_job(Deliver, "delivery_id", delivery_id)
+      assert :ok = perform_job(Deliver, "delivery_id", delivery_id)
+
+      assert %{rows: [[unquote(expected), 1, operation, message_id, uncertainty]]} =
+               SupportDBCase.delivery_rows(
+                 ctx,
+                 "state::text, attempt_count, operation_ref::text, external_message_id, uncertainty_reason::text"
+               )
+
+      assert_settlement(scenario, ctx.event, delivery_id, message_id, uncertainty)
+
+      messages_path =
+        "/api/v1/accounts/#{ctx.event.external_account_id}/conversations/#{ctx.event.conversation_id}/messages"
+
+      assert_received {:wire, "GET", ^messages_path, ["synthetic-history-token"], ""}
+      assert_received {:wire, "POST", ^messages_path, ["synthetic-agent-bot-token"], body}
+
+      assert %{"content" => "Synthetic fixture", "private" => false, "source_id" => ^operation} =
+               Jason.decode!(body)
+
+      refute_received {:wire, "POST", _, _, _}
+    end
+  end
+
+  defp assert_settlement(:accepted, event, _delivery_id, message_id, uncertainty) do
+    assert message_id == event.message_id + 2
+    assert uncertainty == nil
+  end
+
+  defp assert_settlement(:ambiguous, _event, delivery_id, message_id, uncertainty) do
+    assert message_id == nil
+    assert uncertainty == "ambiguous_write"
+    assert get_job(Reconcile, "delivery_id", delivery_id)
+  end
+
+  test "staging human history inhibits an active run and subsequent worker execution" do
+    ctx = SupportDBCase.setup(enable: false)
+    takeover = start_supervised!({Agent, fn -> false end})
+    config = start_loopback(ctx, :accepted, takeover)
+    enable_staging(ctx, config)
+    run_id = start_run(ctx)
+
+    assert %{rows: [["queued"]]} =
+             SQL.query!(Repo, "SELECT state::text FROM support_runs WHERE id = $1", [
+               Ecto.UUID.dump!(run_id)
+             ])
+
+    Agent.update(takeover, fn _ -> true end)
+    SupportDBCase.advance_clock(ctx, 2)
+    assert :ok = perform_job(ProcessRun, "run_id", run_id)
+    assert :ok = perform_job(ProcessRun, "run_id", run_id)
+
+    assert %{rows: [[true, "human_active", "cancelled"]]} =
+             SQL.query!(
+               Repo,
+               """
+               SELECT s.human_inhibit, s.state::text, r.state::text
+               FROM support_sessions s JOIN support_runs r ON r.session_id = s.id
+               WHERE r.id = $1
+               """,
+               [Ecto.UUID.dump!(run_id)]
+             )
+
+    assert %{rows: []} = SupportDBCase.delivery_rows(ctx, "id")
+    refute_received {:wire, "POST", _, _, _}
+  end
+
+  test "Finch times out a staging read whose peer stalls after receiving the request" do
+    ctx = SupportDBCase.setup(enable: false)
+    config = start_loopback(ctx, :stall)
+
+    destination = %Destination{
+      installation: ctx.event.installation_ref,
+      account: ctx.event.external_account_id,
+      inbox: ctx.event.external_inbox_id,
+      conversation: ctx.event.conversation_id
+    }
+
+    started = System.monotonic_time(:millisecond)
+    assert ChatwootStaging.conversation(config, destination, 100) == {:error, :deadline}
+    assert System.monotonic_time(:millisecond) - started < 1_000
+    assert_received {:wire, "GET", _, ["synthetic-history-token"], ""}
+    refute_received {:wire, _, _, _, _}
+  end
+
+  defp start_loopback(ctx, scenario, takeover \\ nil) do
+    event = ctx.event
+
+    respond = fn
+      %{method: "GET", path_info: ["api", "v1", "accounts", _, "conversations", _, "messages"]},
+      _ ->
+        history = [history_contact(event)]
+
+        history =
+          if takeover && Agent.get(takeover, & &1) do
+            history ++
+              [
+                %{
+                  history_contact(event)
+                  | "id" => event.message_id + 1,
+                    "message_type" => 1,
+                    "created_at" => 1_800_000_001,
+                    "sender" => %{"id" => 1, "type" => "user"}
+                }
+              ]
+          else
+            history
+          end
+
+        {200, %{"meta" => %{"contact" => %{"id" => 5}}, "payload" => history}}
+
+      %{method: "GET"}, _ ->
+        if scenario == :stall, do: Process.sleep(2_000)
+        {200, conversation(event)}
+
+      %{method: "POST"}, body ->
+        request = Jason.decode!(body)
+        sender_id = if scenario == :accepted, do: 1, else: 99
+
+        {200,
+         %{
+           "id" => event.message_id + 2,
+           "inbox_id" => event.external_inbox_id,
+           "conversation_id" => event.conversation_id,
+           "message_type" => 1,
+           "private" => false,
+           "source_id" => request["source_id"],
+           "sender" => %{"id" => sender_id, "type" => "agent_bot"}
+         }}
+    end
+
+    server =
+      start_supervised!(
+        {Bandit,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false,
+         plug: {Loopback, %{owner: self(), respond: respond}}}
+      )
+
+    assert {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(server)
+
+    # Only the test struct uses HTTP. The runtime loader still requires HTTPS.
+    %{configure_staging(event) | base_url: "http://127.0.0.1:#{port}", request_options: []}
+  end
+
+  defp enable_staging(ctx, config) do
+    Application.put_env(:voelgoed_ai, :chatwoot_adapter, {:staging, config})
+
+    assert {:ok, %{status: :enabled, mode: :staging}} =
+             SupportFixtures.invoke(
+               AutomationControl,
+               :enable_automation,
+               %{binding_id: ctx.binding_id},
+               ctx.admin
+             )
+
+    assert ChatwootAdapter.fixture() == nil
+  end
+
+  defp start_run(ctx) do
+    assert SupportDBCase.signed_request(ctx, & &1).status == 204
+
+    assert %{rows: [[event_id]]} =
+             SQL.query!(Repo, "SELECT id::text FROM inbound_events WHERE message_id = $1", [
+               ctx.event.message_id
+             ])
+
+    assert :ok = perform_job(ProcessEvent, "event_id", event_id)
+
+    assert %{rows: [[run_id]]} =
+             SQL.query!(Repo, "SELECT id::text FROM support_runs WHERE session_id = $1", [
+               Ecto.UUID.dump!(SupportDBCase.session_id(ctx))
+             ])
+
+    run_id
+  end
+
+  defp perform_job(worker, key, id), do: worker.perform(get_job(worker, key, id))
+
+  defp get_job(worker, key, id) do
+    import Ecto.Query
+
+    Repo.one!(
+      from(j in Oban.Job,
+        where:
+          j.worker == ^Oban.Worker.to_string(worker) and
+            fragment("?->>? = ?", j.args, ^key, ^id)
+      )
+    )
+  end
 
   test "the existing control enables only its selected binding and staging handoff stays local" do
     ctx = SupportDBCase.setup(enable: false)
