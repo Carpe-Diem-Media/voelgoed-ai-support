@@ -11,6 +11,7 @@ defmodule VoelgoedAi.Support.RunProcessing do
 
   alias VoelgoedAi.Support.{
     ChatwootAdapter,
+    ChatwootStaging,
     Configuration,
     Delivery,
     InboundEvent
@@ -145,6 +146,39 @@ defmodule VoelgoedAi.Support.RunProcessing do
     do: disposition(event, session, :triage, :scope_denied, now)
 
   defp qualify_input(config, session, event, now, deadline, observation, history, text) do
+    if ChatwootAdapter.staging?() and ChatwootAdapter.has_human_message?(history) do
+      with {:ok, takeover} <-
+             Ownership.human_takeover(
+               session,
+               %{observed_assignee: :human, observed_at: now},
+               now
+             ) do
+        disposition(event, takeover, :triage, :awaiting_operator, now)
+      end
+    else
+      qualify_input_for_automatic_reply(
+        config,
+        session,
+        event,
+        now,
+        deadline,
+        observation,
+        history,
+        text
+      )
+    end
+  end
+
+  defp qualify_input_for_automatic_reply(
+         config,
+         session,
+         event,
+         now,
+         deadline,
+         observation,
+         history,
+         text
+       ) do
     with true <-
            session.state == :bot_active and Ownership.eligible_bot?(config, session, observation),
          position when is_integer(position) <-
@@ -411,15 +445,15 @@ defmodule VoelgoedAi.Support.RunProcessing do
   defp batch_candidate(run, _), do: {:ok, run}
 
   defp qualify_fixture_input(batch, config, session, event, now) do
-    Enum.find_value(admission_fixtures(), {:error, :stale_policy}, fn
-      %{batch_size: batch_size} = fixture ->
+    case admission_policy() do
+      %{batch_size: batch_size} = policy ->
         with :ok <- ensure_current_batch(batch, config, session, now, batch_size) do
-          charge(event, now, batch == nil, fixture)
+          charge(event, now, batch == nil, policy)
         end
 
       _ ->
-        nil
-    end)
+        {:error, :stale_policy}
+    end
   end
 
   defp ensure_current_batch(nil, _, _, _, _), do: :ok
@@ -446,13 +480,13 @@ defmodule VoelgoedAi.Support.RunProcessing do
     messages = [
       Admission.window(:contact_minute, contact, now, 60, 10),
       Admission.window(:contact_hour, contact, now, 3_600, 60),
-      Admission.window(:inbox_minute, inbox, now, 60, fixture.inbox_limit),
+      Admission.window(:inbox_minute, inbox, now, 60, Map.fetch!(fixture, :inbox_limit)),
       Admission.window(
         :global_minute,
         Map.get(fixture, :global_scope, "global"),
         now,
         60,
-        fixture.global_limit
+        Map.fetch!(fixture, :global_limit)
       )
     ]
 
@@ -473,6 +507,20 @@ defmodule VoelgoedAi.Support.RunProcessing do
     end
   else
     defp admission_fixtures, do: []
+  end
+
+  defp admission_policy do
+    case ChatwootAdapter.staging_config() do
+      %ChatwootStaging.Config{} = config ->
+        %{
+          batch_size: config.batch_size,
+          inbox_limit: config.inbox_message_limit,
+          global_limit: config.global_message_limit
+        }
+
+      nil ->
+        List.first(admission_fixtures())
+    end
   end
 
   defp schedule(config, session, revision, nil, _, now, deadline) do
@@ -1339,19 +1387,33 @@ defmodule VoelgoedAi.Support.RunProcessing do
   end
 
   defp decide(config, session, run, now, {:ok, observation}, {:ok, history}) do
-    if Ownership.eligible_bot?(config, session, observation) do
-      with {:ok, revision} <- Configuration.current_revision(config.assistant),
-           {:ok, inputs} <- inputs(run.id),
-           :ok <- check_coverage(inputs, history) do
-        complete_decision(config, session, run, now, revision.response_policy)
-      else
-        {:error, :history_changed} -> finish(run, :fail, now, :history_changed)
-        error -> error
-      end
-    else
-      with {:ok, _} <- finish(run, :cancel, now, :scope_denied) do
-        Ownership.observe(config, session, observation, now)
-      end
+    cond do
+      ChatwootAdapter.takeover_on_human_message?() and
+          ChatwootAdapter.has_human_message?(history) ->
+        with {:ok, _} <- finish(run, :cancel, now, :awaiting_operator),
+             {:ok, _session} <-
+               Ownership.human_takeover(
+                 session,
+                 %{observed_assignee: :human, observed_at: now},
+                 now
+               ) do
+          {:ok, :finished}
+        end
+
+      Ownership.eligible_bot?(config, session, observation) ->
+        with {:ok, revision} <- Configuration.current_revision(config.assistant),
+             {:ok, inputs} <- inputs(run.id),
+             :ok <- check_coverage(inputs, history) do
+          complete_decision(config, session, run, now, revision.response_policy)
+        else
+          {:error, :history_changed} -> finish(run, :fail, now, :history_changed)
+          error -> error
+        end
+
+      true ->
+        with {:ok, _} <- finish(run, :cancel, now, :scope_denied) do
+          Ownership.observe(config, session, observation, now)
+        end
     end
   end
 

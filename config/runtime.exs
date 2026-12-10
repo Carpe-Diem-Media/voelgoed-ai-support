@@ -47,5 +47,34 @@ if config_env() != :prod do
   config :voelgoed_ai, VoelgoedAiWeb.Endpoint, secret_key_base: System.get_env("SECRET_KEY_BASE")
 end
 
-# F07 must verify the deployed contract before installing a network adapter.
-config :voelgoed_ai, :chatwoot_adapter, if(config_env() == :test, do: :fixture, else: :disabled)
+chatwoot_adapter =
+  case config_env() do
+    :test ->
+      :fixture
+
+    :prod ->
+      case VoelgoedAi.Support.ChatwootStaging.load(System.get_env()) do
+        :disabled -> :disabled
+        {:ok, config} -> {:staging, config}
+        {:error, _} -> raise "invalid Chatwoot staging configuration"
+      end
+
+    :dev ->
+      :disabled
+  end
+
+config :voelgoed_ai, :chatwoot_adapter, chatwoot_adapter
+
+if match?({:staging, %VoelgoedAi.Support.ChatwootStaging.Config{}}, chatwoot_adapter) do
+  # Staging enables only the existing durable support queue. Scheduled jobs
+  # (run deadlines, delivery sweeps, reconciliation) are promoted to available
+  # only by the stager, which runs on the peer leader. Oban isolates the peer
+  # (never leader) when plugins are false, which the base config sets, so the
+  # plugin list is emptied rather than left false. The persisted
+  # AutomationControl remains disabled until an authorized operator enables it.
+  config :voelgoed_ai, Oban,
+    queues: [support: 2],
+    plugins: [],
+    stager: {Oban.Stager, []},
+    peer: {Oban.Peers.Database, []}
+end

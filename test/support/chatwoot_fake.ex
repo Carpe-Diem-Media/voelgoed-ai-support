@@ -65,7 +65,8 @@ defmodule VoelgoedAi.ChatwootFake do
               {:ok,
                %History{
                  destination: Map.get(state, :history_destination, destination),
-                 messages: Enum.take(remote.history, -limit)
+                 messages: Enum.take(remote.history, -limit),
+                 contact: remote.observation.contact
                }}
             end
           end)
@@ -186,6 +187,13 @@ defmodule VoelgoedAi.ChatwootFake do
       if mode == :malformed_success, do: {:ok, destination, nil}, else: {:error, mode}
 
     {response, state}
+  end
+
+  # A well-formed acceptance for a different conversation. Nothing is recorded in
+  # the destination under test, so no bot message appears there.
+  defp simulate_reply(%{write_mode: :wrong_destination} = state, destination, _) do
+    other = %{destination | conversation: destination.conversation + 1}
+    {{:ok, other, System.unique_integer([:positive])}, state}
   end
 
   defp simulate_reply(state, destination, operation) do

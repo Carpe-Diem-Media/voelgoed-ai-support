@@ -16,7 +16,16 @@ defmodule VoelgoedAi.Support.Configuration do
   alias VoelgoedAi.Intelligence.{Assistant, AssistantKnowledgeGrant, AssistantRevision}
   alias VoelgoedAi.Knowledge.KnowledgeCollection
   alias VoelgoedAi.Repo
-  alias VoelgoedAi.Support.{ActionScope, InboxBinding, OutboundDelivery, Readiness}
+
+  alias VoelgoedAi.Support.{
+    ActionScope,
+    ChatwootAdapter,
+    ChatwootStaging,
+    InboxBinding,
+    OutboundDelivery,
+    Readiness
+  }
+
   alias VoelgoedAi.Support.ActionScope.Storage
 
   @revision_fields [:workflow_version, :template_version, :locale, :response_policy]
@@ -319,7 +328,8 @@ defmodule VoelgoedAi.Support.Configuration do
                AND d.claim_generation = $2 AND d.read_sequence = $3
                AND d.dispatch_authorized_at = $4
                AND d.lease_expires_at > $5 AND d.deadline_at > $5
-               AND c.singleton AND c.status = 'enabled' AND c.mode = 'fake'
+               AND c.singleton AND c.status = 'enabled'
+               AND (c.mode = 'fake' OR (c.mode = 'staging' AND d.purpose = 'public_reply'))
                AND NOT c.emergency_latched AND c.security_epoch = d.control_epoch
                AND b.status = 'enabled' AND b.operating_mode = 'automatic'
                AND b.security_epoch = d.binding_epoch
@@ -466,7 +476,8 @@ defmodule VoelgoedAi.Support.Configuration do
   defp binding_transition(%{status: status} = binding, :change_mode, %{operating_mode: :automatic})
        when status != :retired do
     with :ok <- eligible_binding(binding),
-         {:ok, :fake} <- control_mode(%{binding | operating_mode: :automatic}) do
+         {:ok, mode} when mode in [:fake, :staging] <-
+           control_mode(%{binding | operating_mode: :automatic}) do
       {:ok, %{operating_mode: :automatic}}
     end
   end
@@ -499,6 +510,7 @@ defmodule VoelgoedAi.Support.Configuration do
   defp control_transition(_, _, _), do: {:error, :invalid_transition}
 
   defp enable_budget(_, :fake), do: :ok
+  defp enable_budget(_, :staging), do: :ok
 
   if Mix.env() == :test do
     defp enable_budget(control, :shadow_test) do
@@ -515,10 +527,16 @@ defmodule VoelgoedAi.Support.Configuration do
   end
 
   if Mix.env() == :test do
-    defp control_mode(%{operating_mode: :automatic}) do
-      if match?(%{response_policy: :shadow_decision}, fixture()),
-        do: {:error, :invalid_transition},
-        else: {:ok, :fake}
+    defp control_mode(%{operating_mode: :automatic} = binding) do
+      case ChatwootAdapter.staging_config() do
+        %ChatwootStaging.Config{} = config ->
+          staging_control_mode(binding, config)
+
+        nil ->
+          if match?(%{response_policy: :shadow_decision}, fixture()),
+            do: {:error, :invalid_transition},
+            else: {:ok, :fake}
+      end
     end
 
     defp control_mode(%{operating_mode: mode} = binding) when mode in [:shadow, :assisted] do
@@ -530,11 +548,30 @@ defmodule VoelgoedAi.Support.Configuration do
         _ -> {:error, :unverified_test_binding}
       end
     end
+
+    defp control_mode(_), do: {:error, :invalid_transition}
   else
-    defp control_mode(%{operating_mode: :automatic}), do: {:ok, :fake}
+    defp control_mode(%{operating_mode: :automatic} = binding) do
+      case ChatwootAdapter.staging_config() do
+        %ChatwootStaging.Config{} = config -> staging_control_mode(binding, config)
+        nil -> {:ok, :fake}
+      end
+    end
+
+    defp control_mode(_), do: {:error, :invalid_transition}
   end
 
-  defp control_mode(_), do: {:error, :invalid_transition}
+  defp staging_control_mode(binding, config) do
+    with true <- ChatwootStaging.in_scope?(config, binding),
+         {:ok, assistant} <- get(Assistant, binding.assistant_id),
+         {:ok, %{response_policy: :fixed_reply, template_version: version}} <-
+           current_revision(assistant),
+         true <- version == config.template_version do
+      {:ok, :staging}
+    else
+      _ -> {:error, :unverified_staging_configuration}
+    end
+  end
 
   # The binding's assistant is read unlocked first so that its lock is taken
   # before the binding's. A rebind between the two reads is reported as a
@@ -601,7 +638,8 @@ defmodule VoelgoedAi.Support.Configuration do
          :fixed_reply <- revision.response_policy,
          true <- revision.template_version == delivery.template_version,
          true <- revision.config_hash == delivery.template_hash,
-         %{fixed_text: text} <- Enum.find(activation_fixtures(), &Map.has_key?(&1, :fixed_text)) do
+         {:ok, %{text: text, template_version: version}} <- fixed_reply_settings(),
+         true <- revision.template_version == version do
       {:ok, text}
     else
       _ -> {:error, :stale_policy}
@@ -645,14 +683,29 @@ defmodule VoelgoedAi.Support.Configuration do
   end
 
   defp binding_fixture(binding) do
-    Enum.find_value(activation_fixtures(), {:error, :unverified_test_binding}, fn
-      %{credential_ref: ref, handoff_team_id: team} = fixture
-      when is_binary(ref) and is_integer(team) ->
-        if same_fields?(binding, fixture, [:assistant_id | @inbox_fields]), do: {:ok, fixture}
+    case ChatwootAdapter.staging_config() do
+      %ChatwootStaging.Config{} = config ->
+        if ChatwootStaging.in_scope?(config, binding) do
+          {:ok,
+           %{
+             credential_ref: config.credential_ref,
+             handoff_team_id: config.handoff_team_id
+           }}
+        else
+          {:error, :unverified_staging_binding}
+        end
 
-      _ ->
-        nil
-    end)
+      nil ->
+        Enum.find_value(activation_fixtures(), {:error, :unverified_test_binding}, fn
+          %{credential_ref: ref, handoff_team_id: team} = fixture
+          when is_binary(ref) and is_integer(team) ->
+            if same_fields?(binding, fixture, [:assistant_id | @inbox_fields]),
+              do: {:ok, fixture}
+
+          _ ->
+            nil
+        end)
+    end
   end
 
   defp published_hash(revision, timeout \\ nil)
@@ -688,22 +741,44 @@ defmodule VoelgoedAi.Support.Configuration do
   end
 
   defp fixture_hash(revision, collection_ids) do
-    Enum.find_value(activation_fixtures(), {:error, :unverified_test_revision}, fn
-      %{fixed_text: text} = fixture when is_binary(text) and byte_size(text) in 1..4096 ->
-        if same_fields?(revision, fixture, [:assistant_id | @revision_fields]) do
-          value = Enum.map(@revision_fields ++ [:fixed_text], &Map.fetch!(fixture, &1))
+    with {:ok, %{text: text} = settings} <- fixed_reply_settings(),
+         true <- byte_size(text) in 1..4096,
+         true <- fixed_reply_identity?(revision, settings) do
+      value = Enum.map(@revision_fields, &Map.fetch!(revision, &1)) ++ [text]
 
-          # Preserve the original fixed-reply hash for predecessor rows.
-          value =
-            if revision.config_hash_version == 2, do: [2, value, collection_ids], else: value
-
-          {:ok, hash_revision(value)}
-        end
-
-      _ ->
-        nil
-    end)
+      # Preserve the original fixed-reply hash for predecessor rows.
+      value = if revision.config_hash_version == 2, do: [2, value, collection_ids], else: value
+      {:ok, hash_revision(value)}
+    else
+      _ -> {:error, :unverified_test_revision}
+    end
   end
+
+  defp fixed_reply_settings do
+    case ChatwootAdapter.staging_config() do
+      %ChatwootStaging.Config{} = config ->
+        {:ok, %{text: config.fixed_reply, template_version: config.template_version}}
+
+      nil ->
+        Enum.find_value(activation_fixtures(), {:error, :unverified_test_revision}, fn
+          %{fixed_text: text, template_version: version} = fixture
+          when is_binary(text) and is_binary(version) ->
+            if byte_size(text) in 1..4096,
+              do: {:ok, %{text: text, template_version: version, fixture: fixture}}
+
+          _ ->
+            nil
+        end)
+    end
+  end
+
+  # TEST fixtures match every revision field, including a handoff policy. The
+  # staging gate accepts only the fixed-reply policy at the configured version.
+  defp fixed_reply_identity?(revision, %{fixture: fixture}),
+    do: same_fields?(revision, fixture, [:assistant_id | @revision_fields])
+
+  defp fixed_reply_identity?(revision, %{template_version: version}),
+    do: revision.response_policy == :fixed_reply and revision.template_version == version
 
   defp hash_revision(value) do
     :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.encode16(case: :lower)

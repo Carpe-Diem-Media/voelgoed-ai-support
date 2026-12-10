@@ -92,6 +92,56 @@ defmodule VoelgoedAi.Support.WorkflowTest do
     assert destination.conversation == ctx.event.conversation_id
   end
 
+  test "a fixed reply is dispatched once through the worker chain and its accepted message is correlated",
+       ctx do
+    delivery_id = receipt_to_delivery(ctx)
+
+    assert :ok = Deliver.perform(%Oban.Job{args: %{"delivery_id" => delivery_id}})
+    assert :ok = Deliver.perform(%Oban.Job{args: %{"delivery_id" => delivery_id}})
+
+    assert %{rows: [["sent", 1, accepted_id]]} =
+             SupportDBCase.delivery_rows(ctx, "state, attempt_count, external_message_id")
+
+    assert [{:reply, destination, "Synthetic fixture", _operation}] = SupportDBCase.writes(ctx)
+    assert destination.conversation == ctx.event.conversation_id
+    assert [%{id: ^accepted_id, sender: :bot}] = bot_messages(ctx)
+  end
+
+  test "an uncertain fixed reply stays UNKNOWN and the worker chain never redispatches it", ctx do
+    delivery_id = receipt_to_delivery(ctx)
+    SupportDBCase.write_mode(ctx, :timeout)
+
+    assert :ok = Deliver.perform(%Oban.Job{args: %{"delivery_id" => delivery_id}})
+    assert :ok = Deliver.perform(%Oban.Job{args: %{"delivery_id" => delivery_id}})
+
+    assert %{rows: [["unknown", 1, "ambiguous_write"]]} =
+             SupportDBCase.delivery_rows(ctx, "state, attempt_count, uncertainty_reason")
+
+    assert [{:reply, _destination, "Synthetic fixture", _operation}] = SupportDBCase.writes(ctx)
+    assert [] = bot_messages(ctx)
+  end
+
+  test "an edited contact message fences a pending fixed reply before any dispatch", ctx do
+    delivery_id = receipt_to_delivery(ctx)
+
+    edit =
+      Map.merge(ctx.event, %{
+        event_type: :message_updated,
+        kind: :observation,
+        edited_contact_message?: true
+      })
+
+    assert {:ok, _} = Ingress.accept(edit)
+
+    assert :ok = Deliver.perform(%Oban.Job{args: %{"delivery_id" => delivery_id}})
+
+    assert %{rows: [["cancelled", "history_changed"]]} =
+             SupportDBCase.delivery_rows(ctx, "state, reason_code")
+
+    assert [] = SupportDBCase.writes(ctx)
+    assert [] = bot_messages(ctx)
+  end
+
   test "a signed request on an unconfigured installation creates no receipt", ctx do
     assert SupportDBCase.signed_request(ctx, & &1, "unconfigured").status == 404
 
@@ -287,6 +337,32 @@ defmodule VoelgoedAi.Support.WorkflowTest do
       configure_response(ctx, unquote(response))
       assert_overdue_receipt(ctx)
     end
+  end
+
+  defp receipt_to_delivery(ctx) do
+    assert {:ok, %{id: receipt_id}} = SupportDBCase.signed_receipt(ctx)
+    assert :ok = ProcessEvent.perform(%Oban.Job{args: %{"event_id" => receipt_id}})
+
+    assert %{rows: [[run_id]]} =
+             SQL.query!(
+               Repo,
+               """
+               SELECT r.id::text
+               FROM support_runs r
+               JOIN support_sessions s ON s.id = r.session_id
+               WHERE s.conversation_id = $1
+               """,
+               [ctx.event.conversation_id]
+             )
+
+    SupportDBCase.advance_clock(ctx, 2)
+    assert :ok = ProcessRun.perform(%Oban.Job{args: %{"run_id" => run_id}})
+    assert %{rows: [[delivery_id]]} = SupportDBCase.delivery_rows(ctx, "id::text")
+    delivery_id
+  end
+
+  defp bot_messages(%{fake: fake}) do
+    Agent.get(fake, &Enum.filter(&1.history, fn message -> message.sender == :bot end))
   end
 
   defp configure_response(_, :fixed_reply), do: nil

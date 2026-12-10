@@ -20,6 +20,8 @@ config :voelgoed_ai, Oban,
   peer: false,
   stager: false
 
+config :voelgoed_ai, :chatwoot_adapter, :disabled
+
 config :voelgoed_ai, VoelgoedAiWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
   pubsub_server: VoelgoedAi.PubSub,
