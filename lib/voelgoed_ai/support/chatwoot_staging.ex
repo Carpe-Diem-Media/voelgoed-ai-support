@@ -303,6 +303,7 @@ defmodule VoelgoedAi.Support.ChatwootStaging do
 
   defp request(config, method, path, json, budget, options \\ []) do
     timeout = min(budget, @request_limit_ms)
+    expires_at = System.monotonic_time(:millisecond) + timeout
 
     if timeout > 0 do
       url = config.base_url <> path <> query_string(Keyword.get(options, :query, %{}))
@@ -331,25 +332,48 @@ defmodule VoelgoedAi.Support.ChatwootStaging do
 
       options = Keyword.merge(request_options(config), request_options)
 
-      case Req.request(options) do
-        {:ok, response} ->
-          if Map.get(response.private, :staging_response_too_large, false) do
-            {:error, :response_too_large}
-          else
-            {:ok, response.status, Map.get(response.private, :staging_response_body, "")}
-          end
-
-        {:error, %Req.TransportError{reason: :timeout}} ->
-          {:error, :deadline}
-
-        {:error, _} ->
-          {:error, :unavailable}
-
-        _ ->
-          {:error, :unavailable}
-      end
+      bounded_request(options, expires_at)
     else
       {:error, :deadline}
+    end
+  end
+
+  # Finch's HTTP/1 pool, connect and receive timers apply to separate phases.
+  # Run the synchronous request in a linked task so expiry or owner exit ends
+  # local wire work, including a queued checkout. Bytes already sent may have
+  # reached Chatwoot, so a timed-out POST is still uncertain.
+  defp bounded_request(options, expires_at) do
+    task =
+      Task.async(fn ->
+        if remaining(expires_at) > 0, do: request_once(options), else: {:error, :deadline}
+      end)
+
+    case Task.yield(task, max(remaining(expires_at), 0)) do
+      {:ok, result} ->
+        if remaining(expires_at) > 0, do: result, else: {:error, :deadline}
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        {:error, :deadline}
+    end
+  end
+
+  defp remaining(expires_at), do: expires_at - System.monotonic_time(:millisecond)
+
+  defp request_once(options) do
+    case Req.request(options) do
+      {:ok, response} ->
+        if Map.get(response.private, :staging_response_too_large, false) do
+          {:error, :response_too_large}
+        else
+          {:ok, response.status, Map.get(response.private, :staging_response_body, "")}
+        end
+
+      {:error, %Req.TransportError{reason: :timeout}} ->
+        {:error, :deadline}
+
+      _ ->
+        {:error, :unavailable}
     end
   rescue
     _ -> {:error, :unavailable}
