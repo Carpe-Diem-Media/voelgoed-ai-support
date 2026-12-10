@@ -32,14 +32,14 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
   end
 
   test "TLS establishment uses the same budget before any HTTP bytes are sent" do
+    warm_tls_client()
     {listener, config} = loopback()
     config = %{config | base_url: String.replace_prefix(config.base_url, "http:", "https:")}
 
     server =
       Task.async(fn ->
         {:ok, socket} = :gen_tcp.accept(listener, 1_000)
-        assert {:ok, <<22, 3, _minor, length::16>>} = :gen_tcp.recv(socket, 5, 1_000)
-        assert {:ok, _} = :gen_tcp.recv(socket, length, 1_000)
+        assert_client_hello(socket)
 
         # OTP may send a TLS cancellation alert before closing the socket.
         assert_tls_closed(socket)
@@ -88,6 +88,33 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
     end
 
     assert {:error, :timeout} = :gen_tcp.accept(listener, 250)
+  end
+
+  defp warm_tls_client do
+    # Initialize Mint's trust store and OTP's TLS client before measuring the
+    # deadline. TCP accept alone does not prove the ClientHello was sent.
+    {listener, _config} = loopback()
+    {:ok, {{127, 0, 0, 1}, port}} = :inet.sockname(listener)
+
+    peer =
+      Task.async(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        assert_client_hello(socket)
+        :gen_tcp.close(socket)
+      end)
+
+    assert {:error, %Mint.TransportError{reason: :closed}} =
+             Mint.HTTP.connect(:https, "127.0.0.1", port,
+               protocols: [:http1],
+               transport_opts: [timeout: 2_000]
+             )
+
+    Task.await(peer)
+  end
+
+  defp assert_client_hello(socket) do
+    assert {:ok, <<22, 3, _minor, length::16>>} = :gen_tcp.recv(socket, 5, 2_000)
+    assert {:ok, <<1, _::binary>>} = :gen_tcp.recv(socket, length, 2_000)
   end
 
   defp assert_tls_closed(socket) do
