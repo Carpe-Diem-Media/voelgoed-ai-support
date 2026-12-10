@@ -4,7 +4,16 @@ defmodule VoelgoedAi.Support.ChatwootStagingControlTest do
   alias Ecto.Adapters.SQL
   alias VoelgoedAi.{Repo, Support, SupportDBCase, SupportFixtures}
   alias VoelgoedAi.Governance.AutomationControl
-  alias VoelgoedAi.Support.{ChatwootAdapter, ChatwootStaging, Configuration, RunProcessing}
+
+  alias VoelgoedAi.Support.{
+    ChatwootAdapter,
+    ChatwootStaging,
+    Configuration,
+    Recovery,
+    RunProcessing,
+    SystemAudit
+  }
+
   alias VoelgoedAi.Support.ChatwootAdapter.Destination
   alias VoelgoedAi.Support.Workers.{Deliver, ProcessEvent, ProcessRun, Reconcile}
 
@@ -63,6 +72,106 @@ defmodule VoelgoedAi.Support.ChatwootStagingControlTest do
 
       refute_received {:wire, "POST", _, _, _}
     end
+  end
+
+  test "an orphaned staged receipt reaches durable triage under inhibition by its original ID" do
+    ctx = SupportDBCase.setup(enable: false)
+    enable_staging(ctx, start_loopback(ctx, :accepted))
+    event_id = accept_receipt(ctx)
+    inhibit_staging(ctx)
+    SupportDBCase.advance_clock(ctx, 46)
+
+    assert :ok = RunProcessing.process_event(event_id)
+    assert :ok = RunProcessing.process_event(event_id)
+
+    assert %{rows: [[^event_id, "triage", "deadline"]]} =
+             SQL.query!(
+               Repo,
+               "SELECT id::text, disposition::text, reason_code::text FROM inbound_events WHERE message_id = $1",
+               [ctx.event.message_id]
+             )
+
+    assert %{rows: []} = SupportDBCase.delivery_rows(ctx, "id")
+    refute_received {:wire, _, _, _, _}
+  end
+
+  test "per-ID staging recovery fails the overdue queued run without dispatch" do
+    ctx = SupportDBCase.setup(enable: false)
+    enable_staging(ctx, start_loopback(ctx, :accepted))
+    run_id = start_run(ctx)
+    inhibit_staging(ctx)
+    SupportDBCase.advance_clock(ctx, 46)
+
+    assert :ok = Recovery.run_deadline(run_id)
+    assert :ok = Recovery.run_deadline(run_id)
+
+    assert %{rows: [["failed", "deadline"]]} =
+             SQL.query!(
+               Repo,
+               "SELECT state::text, reason_code::text FROM support_runs WHERE id = $1",
+               [
+                 Ecto.UUID.dump!(run_id)
+               ]
+             )
+
+    assert %{rows: []} = SupportDBCase.delivery_rows(ctx, "id")
+    refute_received {:wire, "POST", _, _, _}
+  end
+
+  test "a staged reply with an expired dispatch claim is recovered without replay and closed by current staff" do
+    ctx = SupportDBCase.setup(enable: false)
+    enable_staging(ctx, start_loopback(ctx, :ambiguous))
+    run_id = start_run(ctx)
+    SupportDBCase.advance_clock(ctx, 2)
+    assert :ok = perform_job(ProcessRun, "run_id", run_id)
+
+    assert %{rows: [[delivery_id]]} = SupportDBCase.delivery_rows(ctx, "id::text")
+    Process.put({SystemAudit, :reject_audit}, :delivery_unknown)
+    assert {:error, :storage_failure} = perform_job(Deliver, "delivery_id", delivery_id)
+    Process.delete({SystemAudit, :reject_audit})
+    assert_received {:wire, "POST", _, _, _}
+
+    assert %{rows: [[^delivery_id, "sending", 1, true]]} =
+             SupportDBCase.delivery_rows(
+               ctx,
+               "id::text, state::text, attempt_count, dispatch_authorized_at IS NOT NULL"
+             )
+
+    inhibit_staging(ctx)
+    SupportDBCase.advance_clock(ctx, 46)
+    assert :ok = Recovery.delivery_deadline(delivery_id)
+
+    assert %{rows: [[^delivery_id, "unknown", 1, "ambiguous_write"]]} =
+             SupportDBCase.delivery_rows(
+               ctx,
+               "id::text, state::text, attempt_count, uncertainty_reason::text"
+             )
+
+    assert {:error, _} = Support.abandon_delivery(nil, delivery_id, :acknowledge_uncertainty)
+
+    assert {:ok, %{state: :abandoned}} =
+             Support.abandon_delivery(ctx.operator, delivery_id, :acknowledge_uncertainty)
+
+    assert :ok = Recovery.delivery_deadline(delivery_id)
+    assert :ok = perform_job(Deliver, "delivery_id", delivery_id)
+
+    assert %{rows: [[^delivery_id, "abandoned", 1, "ambiguous_write"]]} =
+             SupportDBCase.delivery_rows(
+               ctx,
+               "id::text, state::text, attempt_count, uncertainty_reason::text"
+             )
+
+    assert [
+             ["support_worker", "outbound_delivery", "delivery_unknown", "ambiguous_write"],
+             ["staff", "outbound_delivery", "abandon_delivery", "local_operator"]
+           ] = SupportDBCase.audit_rows(:delivery_target_id, delivery_id)
+
+    refute_received {:wire, "POST", _, _, _}
+  end
+
+  defp inhibit_staging(ctx) do
+    assert {:ok, %{status: :disabled}} =
+             SupportFixtures.invoke(AutomationControl, :disable_automation, %{}, ctx.admin)
   end
 
   defp assert_settlement(:accepted, event, _delivery_id, message_id, uncertainty) do
@@ -201,7 +310,7 @@ defmodule VoelgoedAi.Support.ChatwootStagingControlTest do
     assert ChatwootAdapter.fixture() == nil
   end
 
-  defp start_run(ctx) do
+  defp accept_receipt(ctx) do
     assert SupportDBCase.signed_request(ctx, & &1).status == 204
 
     assert %{rows: [[event_id]]} =
@@ -209,7 +318,11 @@ defmodule VoelgoedAi.Support.ChatwootStagingControlTest do
                ctx.event.message_id
              ])
 
-    assert :ok = perform_job(ProcessEvent, "event_id", event_id)
+    event_id
+  end
+
+  defp start_run(ctx) do
+    assert :ok = perform_job(ProcessEvent, "event_id", accept_receipt(ctx))
 
     assert %{rows: [[run_id]]} =
              SQL.query!(Repo, "SELECT id::text FROM support_runs WHERE session_id = $1", [
