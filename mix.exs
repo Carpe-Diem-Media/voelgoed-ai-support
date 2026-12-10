@@ -59,7 +59,7 @@ defmodule VoelgoedAi.MixProject do
       {:pgvector, "~> 0.4"},
 
       # 06 — Phoenix web and LiveView
-      {:phoenix, "~> 1.8.17"},
+      {:phoenix, "~> 1.8.18"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_view, "~> 1.2.16"},
       {:bandit, "~> 1.5"},
