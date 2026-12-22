@@ -1,5 +1,6 @@
 defmodule VoelgoedAi.Support.ChatwootStagingTest do
-  use ExUnit.Case, async: true
+  # The adapter applies its wall-clock deadline even to Req.Test callbacks.
+  use ExUnit.Case, async: false
 
   alias VoelgoedAi.Support.ChatwootAdapter.{Destination, History, Message, Observation}
   alias VoelgoedAi.Support.ChatwootStaging
