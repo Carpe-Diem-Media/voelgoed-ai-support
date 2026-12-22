@@ -1,32 +1,13 @@
 ---
 name: elixir-otp
 description: "Use when writing or reviewing Elixir or OTP code: pattern matching, processes, GenServer, supervision, and idiomatic Elixir style."
-metadata:
-  managed-by: usage-rules
 ---
 
-<!-- usage-rules-skill-start -->
-## Additional References
+# Elixir and OTP in VGAS
 
-### usage_rules
+Use the [pinned runtime](../../../.tool-versions). Check process ownership, supervision and failure handling against the actual application. Follow [VGAS testing](../tdd/SKILL.md) for ExUnit.
 
-- [usage_rules](references/usage_rules/usage_rules.md)
+## Framework references
+
 - [elixir](references/usage_rules/elixir.md)
 - [otp](references/usage_rules/otp.md)
-
-## Searching Documentation
-
-```sh
-mix usage_rules.search_docs "search term" -p usage_rules
-```
-
-## Available Mix Tasks
-
-- `mix usage_rules.docs` - Shows documentation for Elixir modules and functions
-- `mix usage_rules.install` - Installs usage_rules
-- `mix usage_rules.install.docs`
-- `mix usage_rules.list` - Lists usage-rules.md and sub-rules (usage-rules/*.md) for dependencies
-- `mix usage_rules.search_docs` - Searches hexdocs with human-readable output
-- `mix usage_rules.sync` - Sync AGENTS.md and agent skills from project config
-- `mix usage_rules.sync.docs`
-<!-- usage-rules-skill-end -->

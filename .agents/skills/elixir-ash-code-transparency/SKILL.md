@@ -11,7 +11,7 @@ Make the code's real contract easy for humans and coding agents to discover with
 
 **Core principle:** establish the contract first; document the contract second.
 
-Read `references/standards.md` before performing a focused audit or making transparency-related edits.
+Read the [standards](references/standards.md) before performing a focused audit or making transparency-related edits.
 
 ## When to Use
 
@@ -48,19 +48,4 @@ Do not invoke it merely because an unrelated `.ex` file changed.
 
 ## Verification
 
-Follow `AGENTS.md` and the existing
-`code-change-verification` workflow.
-
-During implementation, run only focused checks
-needed to verify the current change.
-
-Do not independently invoke broad engineering
-gates such as `mix check`, `mix check.deep`,
-the full test suite, OCR or CI merely because this
-skill was loaded.
-
-Reuse valid existing evidence where permitted.
-The owning verification workflow runs all
-applicable final gates on the stable candidate.
-
-This skill does not waive any required check.
+Check the changed contract and its callers. Follow [AGENTS.md](../../../AGENTS.md) and the [VGAS verification workflow](../code-change-verification/SKILL.md) for final checks and handoff.

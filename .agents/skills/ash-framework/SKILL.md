@@ -1,18 +1,17 @@
 ---
 name: ash-framework
 description: "Use when working with Ash resources, domains, actions, policies, authentication, data layers, or AshPostgres."
-metadata:
-  managed-by: usage-rules
 ---
 
-## NewYou authentication security note
+# Ash in VGAS
 
-For OAuth2/OIDC, never match or link a local Account by provider email or another provider-supplied claim. Resolve provider identities by the persisted `(iss, sub)` pair. AshAuthentication RC17 makes `UserIdentity` optional, but its validator warns that matching by email or any provider claim is unsafe. Do not trust `email_verified` by default; require a verified ownership path before treating a provider email as authoritative.
+Read the exact `ash_authentication` and `ash_authentication_phoenix` versions from [mix.lock](../../../mix.lock). Check their constraints in [mix.exs](../../../mix.exs) and use matching source or official docs. Verify compatibility when either changes.
 
-NewYou has no configured OAuth2/OIDC strategy or callback. See the [WELL-100 compatibility and security note](../../../docs/development/ash-authentication-v5-well-100.md#9-oauth-identity-matching), the [RC17 usage guide](https://github.com/team-alembic/ash_authentication/blob/v5.0.0-rc.17/usage-rules.md) and the [RC17 validator](https://github.com/team-alembic/ash_authentication/blob/v5.0.0-rc.17/lib/ash_authentication/validations.ex). For current package APIs, use `mix usage_rules.search_docs "OAuth2" -p ash_authentication`.
+[StaffUser](../../../lib/voelgoed_ai/accounts/staff_user.ex) uses single-tenant Microsoft Entra OIDC. Follow the [staff sign-in runbook](../../../docs/runbooks/staff-auth.md) and G005/G006 in the [implementation spec](../../../docs/spec/VGAS_IMPLEMENTATION_SPEC_v1.0.0.md). Verify the tenant and app registration, match the signed issuer and subject, and enforce current local status and roles through [StaffAccess](../../../lib/voelgoed_ai/accounts/staff_access.ex). Never link by email or grant access from token roles. Keep live sign-in disabled pending authorised verification.
 
-<!-- usage-rules-skill-start -->
-## Additional References
+Use explicit actions and policies. Follow [VGAS verification](../code-change-verification/SKILL.md) for database work. The framework examples below grant no authority to migrate or roll back shared databases.
+
+## Framework references
 
 ### ash
 
@@ -46,50 +45,3 @@ NewYou has no configured OAuth2/OIDC strategy or callback. See the [WELL-100 com
 - [foreign_keys](references/ash_postgres/foreign_keys.md)
 - [migrations](references/ash_postgres/migrations.md)
 - [multitenancy](references/ash_postgres/multitenancy.md)
-
-## Searching Documentation
-
-```sh
-mix usage_rules.search_docs "search term" -p ash -p ash_postgres
-```
-
-## Available Mix Tasks
-
-- `mix ash` - Prints Ash help information
-- `mix ash.codegen` - Runs all codegen tasks for any extension on any resource/domain in your application.
-- `mix ash.extend` - Adds an extension or extensions to the given domain/resource
-- `mix ash.gen.base_resource` - Generates a base resource. This is a module that you can use instead of `Ash.Resource`, for consistency.
-- `mix ash.gen.change` - Generates a custom change module.
-- `mix ash.gen.custom_expression` - Generates a custom expression module.
-- `mix ash.gen.domain` - Generates an Ash.Domain
-- `mix ash.gen.enum` - Generates an Ash.Type.Enum
-- `mix ash.gen.gettext` - Copies Ash's .pot file for error message translation
-- `mix ash.gen.preparation` - Generates a custom preparation module.
-- `mix ash.gen.resource` - Generate and configure an Ash.Resource.
-- `mix ash.gen.validation` - Generates a custom validation module.
-- `mix ash.generate_livebook` - Generates a Livebook for each Ash domain
-- `mix ash.generate_policy_charts` - Generates a Mermaid Flow Chart for a given resource's policies.
-- `mix ash.generate_resource_diagrams` - Generates Mermaid Resource Diagrams for each Ash domain
-- `mix ash.gettext.extract` - Extracts Ash error messages into a .pot file
-- `mix ash.install` - Installs Ash into a project. Should be called with `mix igniter.install ash`
-- `mix ash.manifest.dump` - Dump the Ash app manifest as JSON
-- `mix ash.migrate` - Runs all migration tasks for any extension on any resource/domain in your application.
-- `mix ash.patch.extend` - Adds an extension or extensions to the given domain/resource
-- `mix ash.reset` - Runs all tear down & setup tasks for any extension on any resource/domain in your application.
-- `mix ash.rollback` - Runs all rollback tasks for any extension on any resource/domain in your application.
-- `mix ash.set.domains` - Dynamically discovers and updates Ash domains in config.exs
-- `mix ash.setup` - Runs all setup tasks for any extension on any resource/domain in your application.
-- `mix ash.signals` - Prints the signals of your application, and what emits and listens to them
-- `mix ash.tear_down` - Runs all tear_down tasks for any extension on any resource/domain in your application.
-- `mix compile.ash_signals`
-- `mix ash_postgres.create` - Creates the repository storage
-- `mix ash_postgres.drop` - Drops the repository storage for the repos in the specified (or configured) domains
-- `mix ash_postgres.gen.resources` - Generates resources based on a database schema
-- `mix ash_postgres.generate_migrations` - Generates migrations, and stores a snapshot of your resources
-- `mix ash_postgres.install` - Installs AshPostgres. Should be run with `mix igniter.install ash_postgres`
-- `mix ash_postgres.migrate` - Runs the repository migrations for all repositories in the provided (or configured) domains
-- `mix ash_postgres.rollback` - Rolls back the repository migrations for all repositories in the provided (or configured) domains
-- `mix ash_postgres.setup_vector` - Sets up pgvector for AshPostgres
-- `mix ash_postgres.setup_vector.docs`
-- `mix ash_postgres.squash_snapshots` - Cleans snapshots folder, leaving only one snapshot per resource
-<!-- usage-rules-skill-end -->

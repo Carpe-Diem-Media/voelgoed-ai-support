@@ -52,15 +52,3 @@ defmodule MyApp.Post do
   # Resource definition...
 end
 ```
-
-3. When tenant migrations are generated, they'll be in `priv/repo/tenant_migrations`
-
-4. Run tenant migrations in addition to regular migrations:
-
-```bash
-# Run regular migrations
-mix ash.migrate
-
-# Run tenant migrations
-mix ash_postgres.migrate --tenants
-```
