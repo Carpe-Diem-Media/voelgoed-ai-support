@@ -57,6 +57,38 @@ defmodule VoelgoedAi.Intelligence.GenerationTest do
     assert {:error, _} = cast.(Map.put(proposal, "extra", true))
   end
 
+  @tag :vgas39
+  test "only compatible decision and reason pairs enter the proposal workflow" do
+    revision = Ash.UUIDv7.generate()
+
+    pairs = [
+      {"answer_grounded", [revision], "Synthetic answer.", ~w(supported)},
+      {"clarify", [], nil, ~w(ambiguous)},
+      {"decline", [], nil, ~w(off_topic)},
+      {"handoff", [], nil,
+       ~w(human_requested account_specific missing_evidence conflicting_evidence unsafe unavailable)}
+    ]
+
+    for {decision, refs, reply, compatible} <- pairs,
+        reason <-
+          ~w(supported ambiguous off_topic human_requested account_specific missing_evidence conflicting_evidence unsafe unavailable) do
+      raw = %{
+        "schema_version" => 1,
+        "locale" => "en-ZA",
+        "decision" => decision,
+        "reason_code" => reason,
+        "evidence_revision_ids" => refs,
+        "reply_text" => reply
+      }
+
+      if reason in compatible do
+        assert {:ok, %{decision: ^decision, reason_code: ^reason}} = SupportProposal.cast(raw)
+      else
+        assert {:error, :invalid_proposal} = SupportProposal.cast(raw)
+      end
+    end
+  end
+
   @tag :generation
   test "committed reservation and stateless strict wire options precede the typed result", ctx do
     owner = self()

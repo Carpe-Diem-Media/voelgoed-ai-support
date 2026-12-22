@@ -21,7 +21,8 @@ defmodule VoelgoedAi.Intelligence.SupportProposal do
   @output_limit 500
   @profile "support-proposal-openai-responses-v1"
   @prompt_version "vgas-support-proposal-v1"
-  @reasons ~w(supported ambiguous off_topic human_requested account_specific missing_evidence conflicting_evidence unsafe unavailable)
+  @handoff_reasons ~w(human_requested account_specific missing_evidence conflicting_evidence unsafe unavailable)
+  @reasons ~w(supported ambiguous off_topic) ++ @handoff_reasons
   @properties %{
     "schema_version" => %{"type" => "integer", "enum" => [1]},
     "decision" => %{"type" => "string", "enum" => ~w(answer_grounded clarify decline handoff)},
@@ -135,13 +136,21 @@ defmodule VoelgoedAi.Intelligence.SupportProposal do
         %{"decision" => decision, "reason_code" => reason, "evidence_revision_ids" => refs} =
           value
       )
-      when decision in ~w(answer_grounded clarify decline handoff) and reason in @reasons and
-             is_list(refs) and length(refs) <= 4 do
-    case SupportDecision.cast(value) do
-      {:ok, _} = result -> result
-      :error -> {:error, :invalid_proposal}
+      when is_list(refs) and length(refs) <= 4 do
+    with true <- compatible?(decision, reason),
+         {:ok, _} = result <- SupportDecision.cast(value) do
+      result
+    else
+      _ -> {:error, :invalid_proposal}
     end
   end
 
   def cast(_), do: {:error, :invalid_proposal}
+
+  # Admission is stricter than decoding historical decisions on stored runs.
+  defp compatible?("answer_grounded", "supported"), do: true
+  defp compatible?("clarify", "ambiguous"), do: true
+  defp compatible?("decline", "off_topic"), do: true
+  defp compatible?("handoff", reason), do: reason in @handoff_reasons
+  defp compatible?(_, _), do: false
 end
