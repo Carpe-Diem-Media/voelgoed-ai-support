@@ -178,18 +178,15 @@ docker run -d --name "$tls" "${release_args[@]}" \
   --env "VGAS_ENTRA_REDIRECT_URI=https://$PHX_HOST/staff/entra/callback" \
   --mount "type=bind,source=$tmp/cert.pem,target=/cert.pem,readonly" \
   --mount "type=bind,source=$tmp/key.pem,target=/key.pem,readonly" \
-  "$image" /app/bin/voelgoed_ai eval '
-    endpoint = Application.fetch_env!(:voelgoed_ai, VoelgoedAiWeb.Endpoint)
-    Application.put_env(:voelgoed_ai, VoelgoedAiWeb.Endpoint,
-      Keyword.merge(endpoint, server: true, http: false,
-        https: [ip: {0, 0, 0, 0}, port: 443, certfile: "/cert.pem", keyfile: "/key.pem"]))
-    {:ok, _} = Application.ensure_all_started(:voelgoed_ai)
-    Process.sleep(:infinity)
-  ' >/dev/null
+  --env VGAS_HTTPS_PORT=443 --env VGAS_HTTPS_CERTFILE=/cert.pem --env VGAS_HTTPS_KEYFILE=/key.pem \
+  "$image" >/dev/null
 tls_origin="https://$PHX_HOST"
 tls_ip=$(container_ip "$tls")
 tls_probe=(--cacert "$tmp/cert.pem" --resolve "$PHX_HOST:443:$tls_ip")
 await_health "${tls_probe[@]}" "$tls_origin/health"
+await_health "http://$tls_ip:4000/health"
+[[ "$(probe -H "Host: $PHX_HOST" -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' \
+  "http://$tls_ip:4000/staff/assets/knowledge.js")" == 401 ]]
 
 check_asset() {
   local path=$1 packaged=$2 mime=$3
