@@ -121,8 +121,27 @@ defmodule VoelgoedAiWeb.StaffKnowledgeCrashLogTest do
     refute String.contains?(log, "Staff HTTP request crashed")
   end
 
-  test "a malformed join over TLS is redacted before LiveView labels the channel", ctx do
-    assert_private_tls_join(ctx, fn _url -> 123 end, "Staff knowledge channel crashed")
+  test "a malformed join over TLS is refused without logging staff data", ctx do
+    assert_private_tls_join(ctx, fn _url -> 123 end, :unauthorized)
+  end
+
+  defmodule CrashingRouter do
+    @moduledoc false
+    def __match_route__(_, _, _), do: raise("synthetic route lookup failure")
+  end
+
+  test "a route lookup crash before LiveView labels the channel is redacted", ctx do
+    # LiveView 1.2.18 refuses non-string URLs before route lookup. Inject a
+    # failing test router to retain coverage of a genuine pre-label crash.
+    assert_private_tls_join(
+      ctx,
+      &Function.identity/1,
+      "Staff knowledge channel crashed",
+      fn token ->
+        {:ok, session} = Phoenix.LiveView.Static.verify_token(Endpoint, token)
+        Phoenix.LiveView.Static.sign_token(Endpoint, %{session | router: CrashingRouter})
+      end
+    )
   end
 
   test "a connected mount crash over TLS keeps the actor and join details out of logs", ctx do
@@ -362,13 +381,20 @@ defmodule VoelgoedAiWeb.StaffKnowledgeCrashLogTest do
     })
   end
 
-  defp assert_private_tls_join(ctx, crash_url, channel_notice) do
+  defp assert_private_tls_join(
+         ctx,
+         join_url,
+         channel_notice,
+         session_for_join \\ &Function.identity/1
+       ) do
     path = "/staff/knowledge"
     page = read_page(ctx.editor, path)
     assert page.status == 200
     {cookie, csrf} = browser_credentials(page)
     {topic, session, static} = join_tokens(page)
-    url = crash_url.(origin() <> path)
+    session = session_for_join.(session)
+    url = join_url.(origin() <> path)
+    reason = if channel_notice == :unauthorized, do: "unauthorized", else: "join crashed"
     start_listener(:https)
 
     log =
@@ -387,11 +413,11 @@ defmodule VoelgoedAiWeb.StaffKnowledgeCrashLogTest do
                    "1",
                    ^topic,
                    "phx_reply",
-                   %{"status" => "error", "response" => %{"reason" => "join crashed"}}
+                   %{"status" => "error", "response" => %{"reason" => ^reason}}
                  ],
                  reply
                ),
-               "Expected the staff channel to crash during join"
+               "Expected the staff channel to refuse the join with #{reason}"
       end)
 
     assert_no_private_data(log, ctx, [
@@ -401,10 +427,15 @@ defmodule VoelgoedAiWeb.StaffKnowledgeCrashLogTest do
       {"signed page state", static}
     ])
 
-    assert String.contains?(log, channel_notice), "Expected a redacted staff channel crash notice"
+    if channel_notice == :unauthorized do
+      refute String.contains?(log, "Staff knowledge channel join crashed")
+    else
+      assert String.contains?(log, channel_notice),
+             "Expected a redacted staff channel crash notice"
 
-    assert String.contains?(log, "Staff knowledge channel join crashed"),
-           "Expected a redacted staff transport join notice"
+      assert String.contains?(log, "Staff knowledge channel join crashed"),
+             "Expected a redacted staff transport join notice"
+    end
   end
 
   defp assert_private_crash(ctx, crash) do
