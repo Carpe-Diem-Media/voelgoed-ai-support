@@ -1,8 +1,8 @@
 # Elixir + Ash + Phoenix code transparency reference
 
-This is a subordinate technical reference for the `elixir-ash-code-transparency` skill, not a canonical NewYou Engineering Standard or a source of Product, Architecture, Domain, security or lifecycle authority. NewYou's authority hierarchy, `AGENTS.md`, routed Engineering Standards, installed Ash dependencies and actual code take precedence over guidance and examples here. Actual code establishes implemented behaviour; it does not override approved business authority.
+Follow [VGAS repository instructions](../../../../AGENTS.md) and the approved slice contracts. Inspect the actual code to establish implemented behaviour.
 
-All Elixir, Phoenix and Ash examples below are illustrative excerpts. `MyApp`, Orders, payment and ticket concepts describe hypothetical interfaces, not actual NewYou business interfaces or approved business rules. Snippets omit surrounding setup and enforcement; verify the real code, dependencies and authority before adapting them.
+The examples use hypothetical interfaces. Verify the real callers, dependencies and business rules before adapting them.
 
 Its purpose is not "maximum documentation." Its purpose is **accurate, discoverable, non-duplicative contracts**.
 
@@ -26,7 +26,7 @@ A codebase is agent-friendly when a capable engineer or coding agent can answer 
 
 ## 1. Authority and Conflict Resolution
 
-Follow the repository's instruction hierarchy and current authority routers. This reference introduces no alternative authority order.
+Use the applicable VGAS specs and accepted amendments.
 
 Establish the implemented contract by inspecting Ash Domains, Resources, actions, validations, changes, policies, state machines, identities and code interfaces alongside behaviour callbacks, public interfaces, all implementation clauses, callers and tests. Compare typespecs, documentation and comments with that evidence; their existence does not make them authoritative over actual behaviour.
 
@@ -877,7 +877,7 @@ If prose exposes a real requirement that is not enforced anywhere, do **not** si
 
 1. Identify the changed contract and actual executable consumers. Determine which focused instruction, documentation, type, DSL or behavioural checks can detect a discrepancy in that contract. Non-executable documentation does not acquire a database-test requirement merely because it contains code examples.
 2. During the transparency audit, run only necessary focused checks using the repository's pinned runtime and execution profiles. Report exact commands and observed outcomes. An unavailable check is a verification gap, never a passing result.
-3. Delegate applicable canonical broad gates, OCR, exact-head CI and handoff requirements to `AGENTS.md`, the existing `code-change-verification` workflow and any verification helper actually authorised by that workflow. Do not assume a helper proposed on another branch is available. Loading this skill must not independently trigger `mix check`, `mix check.deep`, a full test suite, OCR or CI, or create a second CI or TDD pipeline.
+3. Follow the [VGAS verification workflow](../../code-change-verification/SKILL.md) for final checks and independent review.
 4. Reuse existing evidence only while its relevant source, scope, environment and inputs remain unchanged and the owning workflow permits reuse. When an input changes, invalidate and refresh the affected proof. A changed PR head still requires exact-head hosted CI and independent review under the existing workflow.
 5. Before using version-sensitive Ash tasks or flags, verify them against `mix.exs`, `mix.lock` and installed dependency source or version-matched official documentation. Introspection is optional supporting evidence when relevant, not another unconditional verification gate.
 6. Never install tools or run destructive code generation merely to satisfy these examples. Inspect a task's behaviour and repository policy before invoking it; use a supported non-writing check mode only when it is needed and authorised.

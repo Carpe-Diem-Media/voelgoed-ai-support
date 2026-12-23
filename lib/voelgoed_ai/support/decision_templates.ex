@@ -10,10 +10,18 @@ defmodule VoelgoedAi.Support.DecisionTemplates do
     "agent please",
     "i want to speak to a human",
     "can i speak to a human",
+    "please connect me to a human",
+    "please connect me to an agent",
+    "i want to speak to an agent",
+    "can i speak to an agent",
     "mens asseblief",
     "agent asseblief",
     "ek wil met 'n mens praat",
-    "kan ek met 'n mens praat"
+    "kan ek met 'n mens praat",
+    "ek wil met 'n agent praat",
+    "kan ek met 'n agent praat",
+    "verbind my asseblief met 'n mens",
+    "verbind my asseblief met 'n agent"
   ]
   @greetings ["hi", "hello", "hey", "hallo", "goeiedag", "good morning", "goeiemôre"]
   @clarifications ["help", "please help", "help asseblief", "kan julle help"]
@@ -41,8 +49,12 @@ defmodule VoelgoedAi.Support.DecisionTemplates do
   @doc "Classify exact shortcuts and leave unresolved input for staff."
   @spec decide(DecisionContext.t(), :af | :en, boolean()) :: {:ok, SupportDecision.t()} | :error
   def decide(%DecisionContext{current: [_ | _] = current}, locale, clarification_available?) do
-    phrases = Enum.map(current, &normalize(&1.text))
-    {decision, reason} = route(phrases, clarification_available?)
+    {decision, reason} =
+      if Enum.any?(current, &human_request?(&1.text)) do
+        {"handoff", "human_requested"}
+      else
+        route(Enum.map(current, &normalize(&1.text)), clarification_available?)
+      end
 
     build(locale, decision, reason)
   end
@@ -60,13 +72,21 @@ defmodule VoelgoedAi.Support.DecisionTemplates do
   end
 
   @doc false
-  def human_request?(text) when is_binary(text), do: normalize(text) in @human_requests
+  def human_request?(text) when is_binary(text) do
+    phrase =
+      text
+      |> String.downcase()
+      |> String.replace(["’", "‘"], "'")
+      |> String.replace(~r/[.!?…\s]+\z/u, "")
+      |> String.replace(",", " ")
+      |> String.split()
+      |> Enum.join(" ")
+
+    phrase in @human_requests
+  end
 
   defp route(phrases, clarification_available?) do
     cond do
-      Enum.any?(phrases, &(&1 in @human_requests)) ->
-        {"handoff", "human_requested"}
-
       Enum.any?(phrases, &(&1 in @account_specific)) ->
         {"handoff", "account_specific"}
 
