@@ -4,6 +4,25 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-016 — VGAS-38 dependency security refresh
+
+On 2026-12-22 the owner authorised implementation of the review's dependency
+remediation. This amendment records the versions selected for that scope.
+It supersedes only the affected security pins in A-011 through A-015.
+
+- Pin Ash to `3.42.1` with Ecto and Ecto SQL `3.15.0`. Pin AshAuthentication
+  to `5.0.0-rc.22` and retain AshAuthenticationPhoenix `3.0.0-rc.12` and
+  Assent `0.4.0`. The A-011 stable-chain recheck and authentication tests
+  remain required. Staff authentication remains off by default.
+- Update AshPhoenix to `2.3.27`, LiveView to `1.2.18` and Postgrex to
+  `0.23.1`. The lock also updates Decimal, HPAX, Mint and Plug. Keep
+  Phoenix at `1.8.18`. Verify the packaged LiveView asset at the locked path.
+- Keep the [blocking audit and daily check](../development/application-ci.md#scheduled-hex-audit).
+  If a regression occurs, inhibit the affected path and qualify a forward
+  fix. Restoring the previous lock would restore the advisories.
+- All independent review, CI and approval gates remain in force. This
+  correction grants no live access, activation or deployment authority.
+
 ## Amendment A-015 — Phoenix socket security refresh
 
 Master Gate authorized VGAS-37 as a separate Phoenix dependency correction.

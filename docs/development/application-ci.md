@@ -134,3 +134,34 @@ Shared DevCore rollout is tracked in VGAS-10. Resume the standard
 VGAS-10 records the rollout and both read-only probes verify the patched
 baseline, restricted role and vector access. The shared DEV and TEST
 allocations are subject to their own approval for changes and recovery.
+
+## Scheduled Hex audit
+
+[Scheduled Hex audit](../../.github/workflows/hex-audit.yml) checks the default
+branch daily at 05:17 UTC, including days without a push. It fetches the locked
+dependencies and runs `mix hex.audit` with read-only repository access.
+Application CI still blocks on its own audit.
+
+The release owner checks failed runs. Distinguish a failed fetch from an
+advisory or retirement. Record the run, commit, affected versions and exposure
+in Plane. Keep affected releases on hold until a reviewed fix passes the
+locked audit and Application CI. To reproduce locally, run
+`MIX_ENV=test mix deps.get --check-locked`, then `MIX_ENV=test mix hex.audit`.
+
+### VGAS-38 applicability
+
+The December audit flagged 30 advisories across nine packages at `c948a2e`.
+Staff access relies on Ash policies and LiveView mount checks. Plug parses
+request parameters and Postgrex connects to the database. The Entra,
+embedding and generation clients select HTTP/1, so Mint response parsing
+applies there and HTTP/2 header compression (HPAX) does not. The refresh
+also covers Decimal parsing, AshPhoenix FilterForm and AshAuthentication
+audit logging. The application does not configure FilterForm, the
+authentication audit add-on or a custom end-entity trust store for Mint.
+The audit identifies affected versions.
+It does not establish exploitability of each path.
+
+Ash 3.42.1 requires Ecto 3.15, so Ecto SQL moves with it. AshAuthentication
+5.0.0-rc.22 keeps the existing Phoenix adapter 3.0.0-rc.12 and Assent 0.4.0.
+If a regression appears, keep the release on hold and fix it forward.
+Reverting the lock restores the advisories and retired Postgrex 0.23.0.
