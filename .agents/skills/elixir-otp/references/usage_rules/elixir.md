@@ -42,9 +42,9 @@
 - Read the docs and options fully before using tasks
 
 ## Testing
-- Run tests in a specific file with `mix test test/my_test.exs` and a specific test with the line number `mix test path/to/test.exs:123`
-- Limit the number of failed tests with `mix test --max-failures n`
-- Use `@tag` to tag specific tests, and `mix test --only tag` to run only those tests
+- Follow the [VGAS test workflow](../../../tdd/SKILL.md) and select the relevant file or line.
+- Limit the number of failed tests with `devcore-project run test -- mix test --max-failures n`
+- Use `@tag` to tag specific tests, and `devcore-project run test -- mix test --only tag` to run only those tests
 - Use `assert_raise` for testing expected exceptions: `assert_raise ArgumentError, fn -> invalid_function() end`
 - Use `mix help test` to for full documentation on running tests
 
