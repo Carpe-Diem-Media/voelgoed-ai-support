@@ -146,3 +146,68 @@ on runtime recovery.
   database, backup and audit trail. Keep ambiguous sends UNKNOWN. Use the
   previous release only after verifying schema compatibility with staging
   disabled. Do not revert the schema against enabled staging configuration.
+
+## F07 private operator command (A-017)
+
+Use only on the isolated staging VM. The owner approved Chatwoot user 1
+for account 2 and inbox 2. A verified session in the Chatwoot UI alone
+does not authorize a command. The operator enters their personal Chatwoot
+access token at a hidden prompt on a trusted, non-recorded terminal.
+Never send it to an agent, put it in arguments or store it in a file.
+It can access other accounts. The verifier uses only the fixed HTTPS
+profile and account 2 inbox membership GETs. It checks confirmed user ID,
+active account, administrator role and membership on each command.
+A demotion or revocation after verification can race that one command.
+Revoking the operator does not turn off an already enabled binding.
+
+### Install while inhibited
+
+1. Build the reviewed source with `docker build --build-arg VGAS_BUILD_F07=true`
+   and an isolated staging tag and context. Record its separate digest.
+   The default release omits the command even with runtime flags set.
+   Use a dedicated empty staging staff namespace. Never reuse the database
+   for Entra bootstrap. Keep the bot detached and emergency disable asserted.
+2. On the VM create a root-owned 0700 directory
+   `/var/lib/vgas-staging/f07`. Create its `run` subdirectory mode 0700
+   owned by the release UID 65534. Mount only this subdirectory read-write at
+   `/run/vgas-f07`. Generate a dedicated 32-byte binary key with the OS
+   random source inside the protected parent as `operator.key`, readable
+   by UID 65534 (0400). Mount this file read-only at
+   `/run/secrets/f07-operator`. Never reuse Chatwoot credentials as the key.
+   Only the trusted verifier, release and infrastructure operator may
+   access it. Anyone with the key and socket can authorize a command.
+3. Install the reviewed [verifier](../../scripts/f07/f07_operator.py)
+   root-owned inside the protected parent. Use the existing private
+   staging listener. Set `VGAS_F07_OPERATOR=true`, staff auth false,
+   and the staging adapter true only in this isolated build. Supply the
+   three separate protected transport credentials. Use installation and
+   credential refs `vgas-f07`, account/inbox/bot 2, fallback team 1,
+   batch and both per-minute limits 1, template `vgas-f07-v1`, and the
+   exact fixed text `VGAS staging test received. No action is required.`
+   Keep the emergency override asserted until the staffed procedure.
+4. Run `python3 -I /var/lib/vgas-staging/f07/f07_operator.py prepare`
+   once. The verifier signs the selected operation and a fresh local socket
+   challenge. The application rejects expired commands and never issues a
+   browser session. Preparation requires an empty staff table and disabled
+   control. It provisions the pinned identity, publishes the fixed revision
+   and prepares the binding atomically. Activation and sign-in audits use
+   the allowlisted reason and the Chatwoot identity, never verified OIDC.
+   The global control stays disabled. Use `status` after preparation.
+
+### Staffed window and rollback
+
+With the operator present, verify `disable` and confirm the persistent
+control, emergency latch and epoch by qualified readback. Use the same
+command path with the final argument changed. Check the infrastructure
+stop procedure before clearing the runtime emergency override. A restart
+with that override asserted latches the control again. Only an audited
+disable clears the latch. Run `enable` only within the approved window
+above. The time limit is supervised, not an automatic shutoff. A command
+timeout has unknown outcome. Check the persisted control before proceeding.
+
+At closure, disable, detach and assert the override. If the verifier or
+identity service fails, stop only the staging app immediately, detach the
+bot and restart inhibited. Preserve the database and audit events. To
+withdraw access, remove the operator flag and mounts and restore the
+standard verified release with both authentication and adapter disabled.
+No schema rollback is required. F08 still requires Entra qualification.

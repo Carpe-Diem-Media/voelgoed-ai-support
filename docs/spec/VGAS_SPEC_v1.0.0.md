@@ -4,6 +4,20 @@ Document: VGAS-SPEC | Version: 1.0.0 | Date: 2026-11-25
 
 Status: **Architecture frozen; 38/38 decisions accepted, with accepted amendments. VGAS-000 CONDITIONAL GO for local MVP development. Live verification pending.**
 
+## Amendment A-017 — VGAS-43 isolated Chatwoot operator
+
+On 2026-12-23 the owner approved a G005/G006 exception for the F07
+rehearsal. Only the separately built staging release may trust a private
+verifier for the explicitly allowlisted Chatwoot administrator (user 1,
+account 2, inbox 2, bot 2). Verify current access on every operation.
+No email linking, reusable VGAS session or general staff access.
+
+Limit the grant to preparing the fixed reply, inspecting the control,
+enabling that binding and disabling automation. Require a local staff
+record, transactional audit, revocation checks and the existing emergency
+override. Keep Entra as the only normal staff login. This exception does
+not qualify F08, grant production access or permit customer data.
+
 ## Amendment A-016 — VGAS-38 dependency security refresh
 
 On 2026-12-22 the owner authorised implementation of the review's dependency

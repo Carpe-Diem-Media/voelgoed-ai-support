@@ -88,6 +88,12 @@ defmodule VoelgoedAi.Support.ActionScope do
 
     @impl true
     def match?(%Session{}, %{subject: %Ash.ActionInput{}}, _opts), do: true
+
+    if Application.compile_env(:voelgoed_ai, :f07_operator) do
+      def match?({:f07, ref}, %{subject: %Ash.ActionInput{} = input}, _opts),
+        do: VoelgoedAi.Support.F07Operator.actor_id(ref, input) != nil
+    end
+
     def match?(_, _, _), do: false
   end
 

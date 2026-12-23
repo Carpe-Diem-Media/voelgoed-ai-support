@@ -34,6 +34,7 @@ RUN echo '2a5e97544f954745b8ac776928565b0df26bba6857fa889eb90eaf032837e56a  /tmp
     && sh /tmp/normalize_model_schemas.sh deps \
     && mix deps.compile
 
+ARG VGAS_BUILD_F07=false
 COPY lib lib
 COPY priv priv
 COPY config/runtime.exs config/runtime.exs

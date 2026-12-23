@@ -47,6 +47,13 @@ Explicit InboxBinding in Support, unique by trusted installation/account/inbox i
 
 ## G005 — Entra ID only
 
+[A-017](VGAS_SPEC_v1.0.0.md#amendment-a-017--vgas-43-isolated-chatwoot-operator)
+permits a separate F07 staging command only. The first explicit prepare
+provisions the pinned operator and records activation as allowlisted.
+Each subsequent command rechecks Chatwoot access and the active local
+grant, audits the sign-in and expires without issuing a staff session.
+Disabled or retired grants cannot be bootstrapped again.
+
 Use AshAuthentication OIDC with Microsoft Entra ID (single tenant) if app registration, consent and supported integration verified. StaffUser stores stable issuer/subject identity (and verified tenant context), no email-based auto-linking; local permissions and enabled status are authoritative. No self-registration or automatic admin grant. Invite/provision explicit allowlist; first admin bootstrapped via controlled deployment command. Staff INVITED -> ACTIVE upon verified authorised login; ACTIVE -> DISABLED on revocation; DISABLED -> ACTIVE via authorised reprovision; RETIRED terminal, retain audit references. Disable invalidates sessions or rejects on next privileged request, verify actual session revocation mechanism. No local password fallback by default; if Entra unavailable, fail closed, operational CLI kill switch available to authorised infrastructure operator. Feasibility and actual Microsoft 365 permissions unverified.
 
 ## G006 — Fixed roles and scoped actors

@@ -22,6 +22,11 @@ config :voelgoed_ai, Oban,
 
 config :voelgoed_ai, :chatwoot_adapter, :disabled
 
+config :voelgoed_ai,
+       :f07_operator,
+       config_env() == :test or
+         (config_env() == :prod and System.get_env("VGAS_BUILD_F07") == "true")
+
 config :voelgoed_ai, VoelgoedAiWeb.Endpoint,
   adapter: Bandit.PhoenixAdapter,
   pubsub_server: VoelgoedAi.PubSub,
