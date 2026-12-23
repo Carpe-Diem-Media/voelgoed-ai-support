@@ -211,3 +211,23 @@ bot and restart inhibited. Preserve the database and audit events. To
 withdraw access, remove the operator flag and mounts and restore the
 standard verified release with both authentication and adapter disabled.
 No schema rollback is required. F08 still requires Entra qualification.
+
+### Permanently revoke the F07 grant
+
+The authorized infrastructure operator can revoke the local grant even
+if Chatwoot is unavailable. Disable automation first. If that fails, stop
+the staging app, detach the bot and restart with emergency disable asserted.
+Verify that the control is disabled or persistently latched. With Entra
+off, run this command from the protected VM release console.
+
+```sh
+docker exec vgas-staging-app-1 /app/bin/voelgoed_ai eval 'VoelgoedAi.Release.revoke_f07!()'
+```
+
+The command accepts no identity or role input. It locks the pinned grant
+and the global control, increments the session generation and commits a
+disabled audit event under the existing infrastructure identity
+`staff-bootstrap`. Repeating it on the disabled grant has no further effect.
+Verify the disabled row and audit event. Fresh proofs, including prepare,
+must now fail. Removing the flag alone leaves the grant intact. No F07
+command can re-enable a revoked grant. Preserve its history.

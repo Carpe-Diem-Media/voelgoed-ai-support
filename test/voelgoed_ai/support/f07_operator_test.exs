@@ -71,10 +71,15 @@ defmodule VoelgoedAi.Support.F07OperatorTest do
 
         case reason do
           :disabled ->
-            SQL.query!(
-              Repo,
-              "UPDATE staff_users SET status='disabled', disabled_at=now() WHERE identity_subject='1'"
-            )
+            assert :ok = VoelgoedAi.Release.revoke_f07!()
+            assert :ok = VoelgoedAi.Release.revoke_f07!()
+
+            assert [["disabled", 1, "bootstrap", "staff-bootstrap"]] =
+                     rows("""
+                     SELECT s.status, s.session_generation, a.actor_kind, a.operator_ref
+                     FROM staff_users s JOIN audit_events a ON a.target_id = s.id
+                     WHERE s.identity_subject='1' AND a.event='disabled'
+                     """)
 
           :emergency ->
             Application.put_env(:voelgoed_ai, :emergency_override, true)
@@ -83,6 +88,28 @@ defmodule VoelgoedAi.Support.F07OperatorTest do
         assert :denied = F07Operator.test_command("enable")
       end)
     end
+  end
+
+  test "the infrastructure command cannot withdraw the only stop control while armed" do
+    isolated(fn ->
+      assert :prepared = F07Operator.test_command("prepare")
+      assert :disabled = F07Operator.test_command("disable")
+      assert :enabled = F07Operator.test_command("enable")
+      assert {:error, :denied} = VoelgoedAi.Accounts.StaffLifecycle.revoke_f07()
+    end)
+  end
+
+  test "the infrastructure command cannot revoke a different identity" do
+    isolated(fn ->
+      assert :prepared = F07Operator.test_command("prepare")
+
+      SQL.query!(
+        Repo,
+        "UPDATE staff_users SET identity_subject='another' WHERE identity_subject='1'"
+      )
+
+      assert {:error, :denied} = VoelgoedAi.Accounts.StaffLifecycle.revoke_f07()
+    end)
   end
 
   test "a real private socket binds the proof to one command and challenge" do
