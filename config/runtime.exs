@@ -25,9 +25,28 @@ if local_database_prefix do
 else
   config :voelgoed_ai, VoelgoedAi.Repo, url: System.fetch_env!("DATABASE_URL")
 
+  http_port = String.to_integer(System.get_env("PORT", "4000"))
+
+  https =
+    case {System.get_env("VGAS_HTTPS_PORT"), System.get_env("VGAS_HTTPS_CERTFILE"),
+          System.get_env("VGAS_HTTPS_KEYFILE")} do
+      {nil, nil, nil} ->
+        false
+
+      {port, cert, key} ->
+        with {port, ""} when port in 1..65_535 and port != http_port <- Integer.parse(port || ""),
+             true <- Path.type(cert || "") == :absolute and File.regular?(cert),
+             true <- Path.type(key || "") == :absolute and File.regular?(key) do
+          [ip: {0, 0, 0, 0}, port: port, certfile: cert, keyfile: key]
+        else
+          _ -> raise "invalid VGAS HTTPS listener configuration"
+        end
+    end
+
   config :voelgoed_ai, VoelgoedAiWeb.Endpoint,
     url: [host: System.fetch_env!("PHX_HOST"), scheme: "https", port: 443],
-    http: [ip: {0, 0, 0, 0}, port: String.to_integer(System.get_env("PORT", "4000"))],
+    http: [ip: {0, 0, 0, 0}, port: http_port],
+    https: https,
     secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
     server: System.get_env("PHX_SERVER") == "true"
 end

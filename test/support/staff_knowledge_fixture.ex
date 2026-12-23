@@ -119,9 +119,9 @@ defmodule VoelgoedAi.StaffKnowledgeFixture do
     end
   end
 
-  def upgrade(transport, cookie, csrf, origin, header_overrides \\ []) do
+  def upgrade(transport, cookie, csrf, origin, header_overrides \\ [], port \\ @port) do
     {path, headers} = upgrade_request(cookie, csrf, origin)
-    request_status(transport, path, Map.merge(headers, Map.new(header_overrides)))
+    request_status(transport, path, Map.merge(headers, Map.new(header_overrides)), port)
   end
 
   def tls_join(cookie, csrf, topic, payload) do
@@ -191,8 +191,8 @@ defmodule VoelgoedAi.StaffKnowledgeFixture do
     {path, headers}
   end
 
-  defp request_status(transport, path, headers) do
-    {module, socket} = connect(transport)
+  defp request_status(transport, path, headers, port \\ @port) do
+    {module, socket} = connect(transport, port)
 
     :ok = module.send(socket, request(path, headers))
     {:ok, status} = module.recv(socket, 0, 5_000)
@@ -211,15 +211,17 @@ defmodule VoelgoedAi.StaffKnowledgeFixture do
     ]
   end
 
-  defp connect(:https) do
+  defp connect(transport, port \\ @port)
+
+  defp connect(:https, port) do
     {:ok, socket} =
-      :ssl.connect({127, 0, 0, 1}, @port, [:binary, active: false, verify: :verify_none], 5_000)
+      :ssl.connect({127, 0, 0, 1}, port, [:binary, active: false, verify: :verify_none], 5_000)
 
     {:ssl, socket}
   end
 
-  defp connect(:http) do
-    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, @port, [:binary, active: false], 5_000)
+  defp connect(:http, port) do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
     {:gen_tcp, socket}
   end
 end

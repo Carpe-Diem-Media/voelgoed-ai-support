@@ -15,6 +15,37 @@ when staff sign-in is off.
 | `VGAS_ENTRA_REDIRECT_URI` | Exact HTTPS URL registered for `/staff/entra/callback`, without query or fragment. |
 | `SECRET_KEY_BASE` | Endpoint key from the environment's secret store. Use at least 64 bytes. |
 
+## Direct HTTPS for the release
+
+The release starts HTTP on `PORT` (default 4000). Keep that listener on a
+private network for health checks. The HTTPS URL advertised by `PHX_HOST`
+does not start a TLS listener. To enable direct TLS, supply all three settings
+to the server process before starting `bin/server`.
+
+| Setting | Required value |
+| --- | --- |
+| `VGAS_HTTPS_PORT` | A free TCP port from 1 to 65535, different from `PORT`. |
+| `VGAS_HTTPS_CERTFILE` | Absolute path to the PEM certificate chain for `PHX_HOST`. |
+| `VGAS_HTTPS_KEYFILE` | Absolute path to the matching PEM private key. |
+
+Mount both files read-only outside the image and repository. Restrict key
+access to the service identity. A partial configuration, missing file or
+invalid port stops startup. Check the certificate chain and hostname with a
+trusted client before routing traffic. Replace the files and restart the
+server through the approved process when rotating certificates.
+
+Route public TCP 443 to the HTTPS listener without terminating TLS upstream.
+Preserve the registered hostname and port 443 for the callback and WebSocket
+origin. Forwarded headers cannot turn an HTTP request into an HTTPS request.
+Both listeners serve the same endpoint. Keep staff auth disabled during
+transport checks. Verify HTTP `/health` returns 200 and `/staff/session`
+returns 401 on both listeners while disabled. VGAS-9 still requires separate
+approval and live checks.
+
+To roll back, disable staff auth and withdraw the public TLS route. Remove
+all three HTTPS settings together and restart. Confirm HTTP health, staff
+denial and closure of the HTTPS port. No database change is required.
+
 ## Invite the first administrator
 
 The registration owner verifies the signed Entra `iss`, pairwise `sub`,
@@ -118,8 +149,8 @@ change. Keep the live checks and production approval separate.
   authentication methods, provider key rotation, key size/count, compact
   token and response bounds, duplicate JSON handling, clock skew, future
   `iat`, and acceptable token lifetime. The local fixtures use no clock skew.
-- Verify browser cookie delivery, state, PKCE, nonce, HTTPS routing through
-  the approved proxy, and local denial on revocation, wrong identity and
+- Verify browser cookie delivery, state, PKCE, nonce, direct HTTPS routing through
+  the approved network path, and local denial on revocation, wrong identity and
   provider outage. Recheck staff authorization on protected LiveView events
   when that interface is added.
 - Record redacted evidence separately from CI. Carry any untestable live
