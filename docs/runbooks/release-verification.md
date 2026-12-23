@@ -52,6 +52,14 @@ bash .github/scripts/compare_release_payloads.sh vgas-release:first vgas-release
   before replacing the source. A rejection preserves the original bytes.
   Local DEV and TEST use the original package.
   [Reasoning normalization](../../rel/build/normalize_reasoning_details.sh)
+- The [Oban helper](../../rel/build/normalize_oban_testing.sh) sorts the
+  configuration keys embedded in Oban 2.24.2's `Testing` module. The
+  compiler can load atoms in different orders and produce different
+  `Map.keys/1` lists. Both consumers use `Keyword.split/2`, which checks
+  membership and preserves the input options' order and duplicates.
+  The Docker build verifies the helper, input and output hashes. DEV and
+  TEST retain the locked source. Remove the helper and Dockerfile references
+  when the upstream build passes the following checks without it.
 - Phoenix 1.8.18 and LiveView 1.2.18 provide their minified browser bundles via
   the locked Hex packages. The app ships the staff CSS and JS from
   `priv/static/staff/`. DEV pins the esbuild and Tailwind wrappers to versions
@@ -60,6 +68,17 @@ bash .github/scripts/compare_release_payloads.sh vgas-release:first vgas-release
 The comparison checks every file under `/app` by SHA-256 along with path, type,
 mode, numeric ownership and symlink target. It excludes timestamps and OCI
 metadata. Record the image IDs as well as the manifest hashes.
+
+## Oban reproducibility checks
+
+In separate pinned Elixir VMs, intern the Oban.Config field names in
+forward and reverse order before compiling `lib/oban/testing.ex` from the
+same scratch path. Compare the results of `Mix.Release.strip_beam/1`.
+The locked source produced two different digests. With sorted keys both
+digests matched. Verify that splitting mixed configuration and job options,
+including repeated keys, returns the same two lists. Check that modified
+source or an unexpected transformation fails without overwriting the input.
+Run the full two-build comparison with no cache or file exclusions.
 
 ## Reasoning normalization checks
 
