@@ -1,5 +1,6 @@
 defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
-  use ExUnit.Case, async: true
+  # Keep the real transport budgets independent of concurrent suite work.
+  use ExUnit.Case, async: false
 
   alias VoelgoedAi.Support.ChatwootAdapter.Destination
   alias VoelgoedAi.Support.ChatwootStaging
@@ -13,8 +14,7 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
     {listener, config} = loopback()
 
     server =
-      Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener, 1_000)
+      start_peer(listener, config, fn socket ->
         {:ok, "GET " <> _} = :gen_tcp.recv(socket, 0, 1_000)
         :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{")
         Process.sleep(150)
@@ -37,8 +37,7 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
     config = %{config | base_url: String.replace_prefix(config.base_url, "http:", "https:")}
 
     server =
-      Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener, 1_000)
+      start_peer(listener, config, fn socket ->
         assert_client_hello(socket)
 
         # OTP may send a TLS cancellation alert before closing the socket.
@@ -54,8 +53,7 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
     {listener, config} = loopback()
 
     server =
-      Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener, 1_000)
+      start_peer(listener, config, fn socket ->
         assert {:ok, "POST " <> request} = :gen_tcp.recv(socket, 0, 1_000)
         assert request =~ "/api/v1/accounts/2/conversations/3/messages"
         assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
@@ -72,12 +70,8 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
   test "a POST that expires in the pool is never dispatched when the pool resumes" do
     {listener, config} = loopback()
 
-    # Use the registry Req 0.7.5 derives from the HTTP/1 connection options.
     budget = 227
-    pool_options = [protocols: [:http1], conn_opts: [transport_opts: [timeout: budget]]]
-    finch = Req.Finch.pool_name(pool_options)
-    start_supervised!({Finch, name: finch, pools: %{default: pool_options}})
-    {pid, Finch.HTTP1.Pool} = Finch.Pool.Manager.get_pool(finch, Finch.Pool.new(config.base_url))
+    pid = start_pool(config, budget)
     :ok = :sys.suspend(pid)
 
     try do
@@ -88,6 +82,31 @@ defmodule VoelgoedAi.Support.ChatwootStagingDeadlineTest do
     end
 
     assert {:error, :timeout} = :gen_tcp.accept(listener, 250)
+  end
+
+  defp start_peer(listener, config, serve) do
+    start_pool(config, @budget)
+    owner = self()
+
+    peer =
+      Task.async(fn ->
+        send(owner, {:ready, self()})
+        {:ok, socket} = :gen_tcp.accept(listener, 1_000)
+        serve.(socket)
+      end)
+
+    pid = peer.pid
+    assert_receive {:ready, ^pid}, 1_000
+    peer
+  end
+
+  defp start_pool(config, budget) do
+    # Use the registry Req 0.7.5 derives from the HTTP/1 connection options.
+    pool_options = [protocols: [:http1], conn_opts: [transport_opts: [timeout: budget]]]
+    finch = Req.Finch.pool_name(pool_options)
+    start_supervised!({Finch, name: finch, pools: %{default: pool_options}})
+    {pid, Finch.HTTP1.Pool} = Finch.Pool.Manager.get_pool(finch, Finch.Pool.new(config.base_url))
+    pid
   end
 
   defp warm_tls_client do
