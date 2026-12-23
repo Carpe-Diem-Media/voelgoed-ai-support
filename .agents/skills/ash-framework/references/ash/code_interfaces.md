@@ -108,7 +108,7 @@ Inside action hooks and callbacks, use the provided `context` parameter as your 
 end)
 ```
 
-## Predicate interfaces (`?`-suffixed names)
+## Predicate interfaces
 
 When a code interface name ends in `?` (e.g. `define :user_exists?, action: :user_exists?, args: [:email]`), Ash treats it as a **predicate interface** and generates two action functions (same pattern as calculation interfaces):
 
@@ -128,7 +128,7 @@ Both action functions come from the default `functions:` list (`:action` and `:a
 
 ## Authorization Functions
 
-For predicate interfaces (names ending in `?`), see [Predicate interfaces](#predicate-interfaces-suffixed-names) above for naming rules.
+For predicate interfaces (names ending in `?`), see [Predicate interfaces](#predicate-interfaces) above for naming rules.
 
 For each action defined in a code interface, Ash automatically generates corresponding authorization check functions:
 

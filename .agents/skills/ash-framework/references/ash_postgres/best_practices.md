@@ -1,10 +1,6 @@
 # Best Practices
 
-1. **Organize migrations**: Run `mix ash.codegen` after each meaningful set of resource changes with a descriptive name:
-   ```bash
-   mix ash.codegen --name add_user_roles
-   mix ash.codegen --name implement_post_tagging
-   ```
+1. Follow the [VGAS migration workflow](migrations.md) for schema changes.
 
 2. **Use check constraints for domain invariants**: Enforce data integrity at the database level:
    ```elixir
