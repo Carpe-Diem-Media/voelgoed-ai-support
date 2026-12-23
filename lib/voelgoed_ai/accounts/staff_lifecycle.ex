@@ -127,6 +127,73 @@ defmodule VoelgoedAi.Accounts.StaffLifecycle do
     end)
   end
 
+  if Application.compile_env(:voelgoed_ai, :f07_operator) do
+    @f07_identity %{
+      identity_issuer: "https://chat.voelgoed.co.za",
+      identity_subject: "1",
+      tenant_id: "2",
+      identity_client_id: "vgas-f07"
+    }
+
+    # No Entra session. This grant exists only for one authenticated F07 command.
+    @doc false
+    def f07_operator(command, proof) do
+      with true <- VoelgoedAi.Support.F07Operator.verified?(command, proof),
+           true <- Repo.in_transaction?(),
+           {:ok, staff} <- lock_f07_grant(command),
+           true <- staff.roles == [:admin] and staff.status in [:invited, :active] do
+        event = if staff.status == :invited, do: :activated, else: :signed_in
+        transition(staff, :authenticate, %{}, staff.id, event, :allowlisted)
+      else
+        _ -> {:error, :denied}
+      end
+    end
+
+    # The trusted release bootstrap operator can withdraw only this grant.
+    # Never leave a running binding without its authorized stop control.
+    @doc false
+    def revoke_f07 do
+      write_transaction(fn ->
+        with false <- Application.fetch_env!(:voelgoed_ai, :entra)[:enabled],
+             {:ok, staff} <- lock_f07_grant(:revoke),
+             {:ok, control} <- VoelgoedAi.Support.Configuration.lock_control(),
+             true <- control.status == :disabled or control.emergency_latched do
+          case staff.status do
+            :disabled ->
+              {:ok, :disabled}
+
+            status when status in [:invited, :active] ->
+              with {:ok, _} <-
+                     transition(staff, :disable, %{}, :bootstrap, :disabled, :local_admin),
+                   do: {:ok, :disabled}
+
+            _ ->
+              {:error, :denied}
+          end
+        else
+          _ -> {:error, :denied}
+        end
+      end)
+    end
+
+    defp lock_f07_grant(command) do
+      with {:ok, _} <-
+             SQL.query(Repo, "SELECT pg_advisory_xact_lock($1)", [@bootstrap_lock], log: false),
+           {:ok, rows} <- first_staff_check(),
+           {:ok, %{id: id}} <- f07_grant(rows, command),
+           {:ok, staff} <- StaffAccess.locked_staff(id),
+           true <- Map.take(staff, Map.keys(@f07_identity)) == @f07_identity do
+        {:ok, staff}
+      else
+        _ -> {:error, :denied}
+      end
+    end
+
+    defp f07_grant([], "prepare"), do: insert(@f07_identity, [:admin], :bootstrap)
+    defp f07_grant([staff], _), do: {:ok, staff}
+    defp f07_grant(_, _), do: {:error, :denied}
+  end
+
   defp manage(%Session{id: admin_id} = session, id, apply) do
     if EntraConfig.uuid_text?(id) and EntraConfig.uuid_text?(admin_id) do
       write_transaction(fn ->

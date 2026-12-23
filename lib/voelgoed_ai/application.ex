@@ -26,6 +26,7 @@ defmodule VoelgoedAi.Application do
       VoelgoedAiWeb.Endpoint
     ]
 
+    children = children ++ operator_children()
     :ok = CrashLog.install()
 
     case Supervisor.start_link(children, strategy: :one_for_one, name: VoelgoedAi.Supervisor) do
@@ -36,6 +37,16 @@ defmodule VoelgoedAi.Application do
         CrashLog.uninstall()
         error
     end
+  end
+
+  if Application.compile_env(:voelgoed_ai, :f07_operator) do
+    defp operator_children do
+      if System.get_env("VGAS_F07_OPERATOR") == "true",
+        do: [VoelgoedAi.Support.F07Operator],
+        else: []
+    end
+  else
+    defp operator_children, do: []
   end
 
   @impl true

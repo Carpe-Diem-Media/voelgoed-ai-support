@@ -79,6 +79,17 @@ defmodule VoelgoedAi.Support.Configuration do
     result(result)
   end
 
+  if Application.compile_env(:voelgoed_ai, :f07_operator) do
+    def run(input, _opts, %{actor: {:f07, ref}}) do
+      with id when is_binary(id) <- VoelgoedAi.Support.F07Operator.actor_id(ref, input),
+           :ok <- check_action_readiness(input) do
+        result(execute(input.resource, input.action.name, input.arguments, id))
+      else
+        _ -> {:error, "configuration access denied"}
+      end
+    end
+  end
+
   def run(input, _opts, %{actor: scope}) do
     if ActionScope.permits?(scope, input) do
       Repo.transact(fn -> scoped_read(input.resource, input.arguments, scope.inbox) end)

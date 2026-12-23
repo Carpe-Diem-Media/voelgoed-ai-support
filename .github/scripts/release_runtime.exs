@@ -5,6 +5,12 @@ alias VoelgoedAi.Intelligence.{Embedding, EmbeddingTransport, Generation, Genera
 alias VoelgoedAi.Knowledge.{Publication, Retrieval}
 alias VoelgoedAi.Support.{ChatwootAdapter, Ingress, Recovery, RunProcessing}
 
+false = Code.ensure_loaded?(VoelgoedAi.Support.F07Operator)
+Code.ensure_loaded!(VoelgoedAi.Accounts.StaffLifecycle)
+false = function_exported?(VoelgoedAi.Accounts.StaffLifecycle, :f07_operator, 2)
+false = function_exported?(VoelgoedAi.Accounts.StaffLifecycle, :revoke_f07, 0)
+Code.ensure_loaded!(VoelgoedAi.Release)
+false = function_exported?(VoelgoedAi.Release, :revoke_f07!, 0)
 :nonode@nohost = node()
 ~c"17.1.1" = :erlang.system_info(:version)
 "1.20.5" = System.version()

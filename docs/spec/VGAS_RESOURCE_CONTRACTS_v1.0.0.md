@@ -12,6 +12,13 @@ Actors: A=ADMIN, E=KNOWLEDGE_EDITOR, R=KNOWLEDGE_REVIEWER, O=SUPPORT_OPERATOR; W
 
 ## 2. Accounts (G005–G006)
 
+[A-017](VGAS_SPEC_v1.0.0.md#amendment-a-017--vgas-43-isolated-chatwoot-operator)
+permits a separate F07 staging command only. The first explicit prepare
+provisions the pinned operator and records activation as allowlisted.
+Each subsequent command rechecks Chatwoot access and the active local
+grant, audits the sign-in and expires without issuing a staff session.
+Disabled or retired grants cannot be bootstrapped again.
+
 ### StaffUser — VGAS-001
 
 Fields: `identity_issuer:text`, `identity_subject:text`, `tenant_id:text`, `email:text?`, `display_name:text?`, `roles:array(enum)`, `status:enum`, `last_authenticated_at:utc?`, `disabled_at:utc?`, `retired_at:utc?`. Unique (issuer,subject); validate single configured tenant and issuer/audience/signature/nonce/expiry using verified OIDC strategy. Stable subject binding, never email-based auto-link. Roles allow ADMIN/KNOWLEDGE_EDITOR/KNOWLEDGE_REVIEWER/SUPPORT_OPERATOR. No passwords/public sign-up.
