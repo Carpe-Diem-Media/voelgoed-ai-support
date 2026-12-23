@@ -40,6 +40,38 @@ defmodule VoelgoedAi.Support.ShadowDecisionTest do
     end
   end
 
+  @tag :vgas39
+  test "human shortcuts match whole requests, not mentions or negation" do
+    for text <- [
+          "  HUMAN,   please... ",
+          "Please connect me to an agent!",
+          "Kan ek met ‘n mens praat?",
+          "Verbind my asseblief met ’n mens."
+        ] do
+      assert DecisionTemplates.human_request?(text), text
+
+      context = %DecisionContext{
+        current: [%{role: :contact, text: text}],
+        prior: [],
+        commitment: "test"
+      }
+
+      assert {:ok, %{decision: "handoff", reason_code: "human_requested"}} =
+               DecisionTemplates.decide(context, :af, true)
+    end
+
+    for text <- [
+          "I don't want to speak to a human.",
+          "Does the magazine have a human editor?",
+          "Ek wil nie met ’n mens praat nie.",
+          "Is die agent beskikbaar?",
+          "What does ‘human please’ mean?",
+          "Human please don't call me."
+        ] do
+      refute DecisionTemplates.human_request?(text), text
+    end
+  end
+
   test "fixed decisions reject cited evidence" do
     for {outcome, reason} <- [
           {"greeting", "greeting"},

@@ -304,6 +304,38 @@ defmodule VoelgoedAi.Support.AssistedDraftTest do
     assert_unavailable(ctx, staff, id)
   end
 
+  for reason <- ~w(unsafe human_requested account_specific conflicting_evidence) do
+    @tag :vgas39
+    test "a grounded response marked #{reason} settles once without a draft" do
+      ctx = setup_faq(:en, "grounded", assisted: true)
+      staff = operator(ctx)
+      id = queue(ctx, question(:en))
+      configure(ctx, generation: &response(&1, ctx, %{"reason_code" => unquote(reason)}))
+
+      assert :ok = perform(id)
+      assert :ok = perform(id)
+      row = run(id)
+
+      assert %{
+               decision: "handoff",
+               reason_code: "unavailable",
+               reply_text: nil,
+               evidence_revision_ids: []
+             } = row.typed_decision
+
+      refute row.assisted_draft
+      assert_unavailable(ctx, staff, id)
+      assert Agent.get(ctx.hits, & &1) == %{embedding: 1, generation: 1}
+
+      assert attempts(id) == [
+               ["query_embedding", "succeeded", 3, nil, "settled", 8, 81_920],
+               ["generate", "failed", 10, 5, "settled", 8_750, 525_375_000]
+             ]
+
+      assert_no_writes(ctx)
+    end
+  end
+
   test "a qualified grounded draft is withheld after its input changes" do
     ctx = setup_faq(:en, "grounded", assisted: true)
     operator = operator(ctx)
