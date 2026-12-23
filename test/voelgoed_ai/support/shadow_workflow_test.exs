@@ -25,6 +25,28 @@ defmodule VoelgoedAi.Support.ShadowWorkflowTest do
     end
   end
 
+  @tag :vgas39
+  test "missing evidence can prompt a templated clarification" do
+    ctx = setup_faq(:en, "grounded")
+    id = queue(ctx, question(:en))
+
+    proposal = %{
+      "decision" => "clarify",
+      "reason_code" => "missing_evidence",
+      "evidence_revision_ids" => [],
+      "reply_text" => "Which FAQ?"
+    }
+
+    configure(ctx, generation: &response(&1, ctx, proposal))
+
+    assert :ok = perform(id)
+    row = run(id)
+    assert {"clarify", "ambiguous", []} = outcome(row)
+    assert is_nil(row.typed_decision.reply_text)
+    assert_usage(id, 1, 1, :grounded)
+    assert_no_writes(ctx)
+  end
+
   for {locale, text} <- [en: "FAQ, synthetic please?", af: "Vrae oor sintetiese, asseblief?"] do
     test "#{locale} paraphrase ranks more than one eligible FAQ in both branches" do
       locale = unquote(locale)

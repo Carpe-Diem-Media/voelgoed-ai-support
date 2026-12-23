@@ -149,7 +149,7 @@ defmodule VoelgoedAi.Intelligence.SupportProposal do
 
   # Admission is stricter than decoding historical decisions on stored runs.
   defp compatible?("answer_grounded", "supported"), do: true
-  defp compatible?("clarify", "ambiguous"), do: true
+  defp compatible?("clarify", reason), do: reason in ~w(ambiguous missing_evidence)
   defp compatible?("decline", "off_topic"), do: true
   defp compatible?("handoff", reason), do: reason in @handoff_reasons
   defp compatible?(_, _), do: false

@@ -63,7 +63,7 @@ defmodule VoelgoedAi.Intelligence.GenerationTest do
 
     pairs = [
       {"answer_grounded", [revision], "Synthetic answer.", ~w(supported)},
-      {"clarify", [], nil, ~w(ambiguous)},
+      {"clarify", [], nil, ~w(ambiguous missing_evidence)},
       {"decline", [], nil, ~w(off_topic)},
       {"handoff", [], nil,
        ~w(human_requested account_specific missing_evidence conflicting_evidence unsafe unavailable)}
