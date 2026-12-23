@@ -4,7 +4,7 @@ defmodule VoelgoedAi.Support.LocalProtectionTest do
   import VoelgoedAi.SupportDBCase, only: [add_remote_conversation: 2, add_remote_conversation: 3]
 
   alias Ecto.Adapters.SQL
-  alias VoelgoedAi.{Repo, SupportDBCase}
+  alias VoelgoedAi.{Repo, ShadowWorkflowFixture, SupportDBCase}
   alias VoelgoedAi.Governance.Admission
   alias VoelgoedAi.Support.{Ingress, RunProcessing, SystemAudit}
   alias VoelgoedAi.Support.Workers.{Deliver, ProcessRun, Reconcile, Sweep}
@@ -22,6 +22,38 @@ defmodule VoelgoedAi.Support.LocalProtectionTest do
       assert daily_counts(ctx) == [40]
       assert :ok = RunProcessing.process_event(id)
       assert_local_handoff(ctx)
+    end
+  end
+
+  for {locale, request} <- [
+        en: "Human please.",
+        af: "Mens asseblief.",
+        af: "Ek wil met ’n mens praat",
+        en: "Please connect me to a human"
+      ] do
+    @tag :requires_pgvector
+    @tag :vgas39
+    test "#{request} bypasses cooldown and exhausted allowance without inference" do
+      fixture = ShadowWorkflowFixture.setup_faq(unquote(locale), "grounded")
+
+      ShadowWorkflowFixture.configure(fixture,
+        generation: &ShadowWorkflowFixture.response(&1, fixture)
+      )
+
+      ctx = fixture.support
+
+      for offset <- 1..3 do
+        assert {_, "verified_misuse"} = receipt(add_remote_conversation(ctx, offset), @misuse)
+      end
+
+      assert {_, "ai_cooldown"} = receipt(add_remote_conversation(ctx, 4), "Hello")
+      exhaust_turns(ctx, 40)
+      assert {id, "human_requested"} = receipt(ctx, unquote(request))
+      assert :ok = RunProcessing.process_event(id)
+      assert counts(ctx) == {0, 1}
+      assert daily_counts(ctx) == [40]
+      assert_local_handoff(ctx)
+      assert Agent.get(fixture.hits, & &1) == %{embedding: 0, generation: 0}
     end
   end
 
@@ -551,6 +583,11 @@ defmodule VoelgoedAi.Support.LocalProtectionTest do
     assert :ok = Sweep.perform(job(%{"delivery_id" => id}))
     assert %{rows: [["cancelled", 0]]} = SupportDBCase.delivery_rows(ctx, "state, attempt_count")
     assert [] = SupportDBCase.writes(ctx)
+
+    assert %{rows: [["handoff_pending", true]]} =
+             SQL.query!(Repo, "SELECT state, human_inhibit FROM support_sessions WHERE id = $1", [
+               session(ctx)
+             ])
   end
 
   defp session(ctx), do: ctx |> SupportDBCase.session_id() |> uuid()
